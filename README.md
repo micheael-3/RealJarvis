@@ -1,0 +1,195 @@
+# Jarvis
+
+A free, local AI assistant that actually does things on your machine.
+
+No subscription. No API key. No cloud round trip. Your model runs on your own
+computer, your notes never leave it, and the whole thing costs nothing after the
+initial download.
+
+Built and tested on macOS 26 with Ollama.
+
+---
+
+## What you get
+
+| | |
+|---|---|
+| **Mac agent** | Native app-driven agent with 18 tools: shell, files, apps, web, screenshots, clipboard, notes |
+| **Browser twin** | One HTML file, no install, no Terminal, talks to Ollama directly |
+| **Python version** | Optional terminal and localhost web UI for anyone who has Python |
+| **Second brain** | Answers from your own markdown notes, and saves new memories as notes |
+| **Memory** | Durable facts about you, carried across sessions |
+| **Skills** | Drop a markdown file in a folder and the assistant learns the procedure |
+
+Three ways to run it. Use whichever fits your machine. They all share the same
+Ollama install and the same model.
+
+---
+
+## Requirements
+
+1. **Ollama** — https://ollama.com/download (about 1 GB)
+2. **A model** — 6.5 GB is the sweet spot (see [docs/MODELS.md](docs/MODELS.md))
+3. That is it. No Python, no Node, no pip, no API key.
+
+```bash
+ollama pull abliterant/qwen3.5-rana:9b-q4_K_M
+```
+
+Total disk: roughly 8 GB.
+
+---
+
+## Install
+
+### A. Mac agent (recommended)
+
+The full thing: real hands on the Mac, dialog interface, Desktop launcher.
+
+```bash
+git clone https://github.com/micheael-3/RealJarvis.git
+cd RealJarvis
+./install-mac.sh
+```
+
+No clone? One line installs it and starts it:
+
+```bash
+mkdir -p ~/jarvis && curl -sL https://raw.githubusercontent.com/micheael-3/RealJarvis/main/mac/jarvis.js -o ~/jarvis/jarvis.js && osascript -l JavaScript ~/jarvis/jarvis.js
+```
+
+First launch asks one question: whether shell commands should ask for your
+approval each time, or just run. It also puts a **Jarvis** icon on your Desktop,
+so afterwards you only double-click.
+
+Requires macOS, because it uses JavaScript for Automation, which ships with the
+system.
+
+### B. Browser twin (no Terminal)
+
+Open `browser/jarvis.html` in Chrome. Voice in, voice out, memory, model
+dropdown, no install.
+
+Ollama blocks requests from local files by default, so once per reboot:
+
+```bash
+launchctl setenv OLLAMA_ORIGINS "*"; killall Ollama 2>/dev/null; sleep 2; open -a Ollama
+```
+
+### C. Python version
+
+Only if you already have Python 3.10+.
+
+```bash
+cd python
+python3 jarvis_web.py      # http://localhost:8000
+python3 jarvis.py          # terminal chat
+python3 jarvis.py --voice  # add microphone and speech
+```
+
+`requirements.txt` is empty on purpose: text mode is standard library only.
+Install `faster-whisper sounddevice numpy pyttsx3` only if you want voice.
+
+---
+
+## What it can actually do
+
+The Mac agent has these tools. It picks them itself, you just ask.
+
+**Web**
+`web_lookup` real answers from DuckDuckGo and Wikipedia · `read_url` fetch and read
+any page · `open_search` open a search in the browser
+
+**Your machine**
+`run_shell` any command · `open_app` · `list_files` · `read_file` · `screenshot` ·
+`clipboard` · `notify` · `system_info` · `get_time`
+
+**Your knowledge**
+`search_notes` answer from your own markdown notes · `list_notes` ·
+`write_note` · `remember` · `forget`
+
+Examples that work:
+
+> "What does my note say about the VANTA pricing plan?"
+> "How much disk space do I have left, and should I care?"
+> "Open Spotify and skip this track."
+> "Read this page and tell me what it actually says: https://..."
+> "Remember that the launch market is Germany."
+> "Screenshot this and put it on my Desktop."
+
+---
+
+## Memory, notes and the second brain
+
+Everything lives in `~/.jarvis/`:
+
+```
+~/.jarvis/
+├── memory.txt      durable facts about you
+├── notes.txt       quick notes
+├── config.txt      ask_first, speak, think, notes path
+├── captures/       "remember that…" written as real markdown notes
+└── skills/         markdown procedures loaded into the prompt
+```
+
+**Notes.** Point it at a markdown folder and it answers from your own writing
+instead of the web. It auto-detects `~/Notes`, `~/Documents/Notes`, `~/Obsidian`,
+`~/Documents/Obsidian`, `~/Desktop/Notes` and an iCloud Obsidian vault. Override
+with a line in `config.txt`:
+
+```
+notes=/Users/you/Documents/MyVault
+```
+
+**Skills.** Any `.md` file in `~/.jarvis/skills/` is read into the prompt. Use it
+to teach a procedure once. See [skills/example-skill.md](skills/example-skill.md).
+
+**Total recall.** Say "remember that…" and it writes a markdown note into
+`captures/`, so the fact becomes part of the searchable brain rather than a dead
+line in a text file.
+
+---
+
+## Cost and privacy
+
+Everything runs locally. Nothing is sent anywhere except the specific web lookups
+you ask for, and those go from your machine, not through anyone's server.
+
+There is no API bill. The model is a one-time download, and inference uses your
+own CPU or GPU.
+
+The trade-off is honest: a 9B model on a laptop is not as sharp as a frontier
+cloud model. It is private, free and has real hands on your Mac. That is the
+exchange.
+
+---
+
+## Troubleshooting
+
+See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md). The three that catch
+everyone:
+
+- **"Ollama is not answering"** — the Ollama app is not running.
+- **Browser page says "Failed to fetch"** — the `launchctl setenv` line above.
+- **A downloaded `.command` will not open** — macOS Gatekeeper. Run
+  `install-mac.sh`, or right-click and Open.
+
+---
+
+## Repo layout
+
+```
+jarvis/
+├── mac/jarvis.js          native macOS agent (JavaScript for Automation)
+├── browser/jarvis.html    single-file browser twin
+├── python/                optional terminal and localhost versions
+├── skills/                example skill in markdown
+├── docs/                  model guide and troubleshooting
+└── install-mac.sh         one-command Mac install
+```
+
+---
+
+## License
+
+MIT. Take it, fork it, ship it.
