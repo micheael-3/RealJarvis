@@ -15,7 +15,9 @@ function q(s) { return "'" + String(s).split("'").join("'\\''") + "'"; }
 
 var HOME = sh('printf %s "$HOME"').trim();
 var OUT = HOME + '/jarvis';
+var DIR = HOME + '/.jarvis';
 sh('mkdir -p ' + q(OUT));
+sh('mkdir -p ' + q(DIR));
 
 function mdFiles(dir, limit) {
   var r = sh('find ' + q(dir) + ' -name "*.md" -not -path "*/node_modules/*" 2>/dev/null | head -' + limit);
@@ -123,9 +125,57 @@ if (!nodes.length) {
 var payload = JSON.stringify({ nodes: nodes, links: links, built: new Date().toString() });
 sh("cat > " + q(OUT + '/graph-data.js') + " <<'GEOF'\nwindow.GRAPH = " + payload + ";\nGEOF");
 
+// --- embeddings, so note search works on meaning and not just words --------
+
+var EMB_MODEL = 'nomic-embed-text';
+var EMB_PATH = DIR + '/embeddings.json';
+var embNote = '';
+
+var tagsRaw = sh('curl -s -m 10 http://127.0.0.1:11434/api/tags');
+var haveEmbModel = tagsRaw.indexOf(EMB_MODEL) !== -1;
+
+if (!haveEmbModel) {
+  embNote = 'no ' + EMB_MODEL + ' pulled, keyword search only';
+} else if (nodes.length) {
+  var items = [];
+  for (var start = 0; start < nodes.length; start += 16) {
+    var slice = nodes.slice(start, start + 16);
+    var inputs = slice.map(function (n) {
+      return (n.label + '\n' + n.excerpt).slice(0, 2000);
+    });
+    var payload = JSON.stringify({ model: EMB_MODEL, input: inputs });
+    var tmp = DIR + '/.embed-batch.json';
+    sh("cat > " + q(tmp) + " <<'EJSON'\n" + payload + "\nEJSON");
+    var resp = sh('curl -s -m 120 -X POST http://127.0.0.1:11434/api/embed '
+      + '-H "Content-Type: application/json" --data-binary @' + q(tmp));
+    sh('rm -f ' + q(tmp));
+    var parsed = null;
+    try { parsed = JSON.parse(resp); } catch (e) { parsed = null; }
+    if (parsed && parsed.embeddings) {
+      parsed.embeddings.forEach(function (v, k) {
+        if (!slice[k]) return;
+        items.push({
+          title: slice[k].label,
+          group: slice[k].group,
+          excerpt: slice[k].excerpt,
+          vec: v
+        });
+      });
+    }
+  }
+  if (items.length) {
+    var db = JSON.stringify({ model: EMB_MODEL, built: new Date().toString(), items: items });
+    sh("cat > " + q(EMB_PATH) + " <<'EJSON'\n" + db + "\nEJSON");
+    embNote = items.length + ' notes embedded for semantic search';
+  } else {
+    embNote = 'embedding call returned nothing, keyword search only';
+  }
+}
+
 var groups = {};
 nodes.forEach(function (n) { groups[n.group] = (groups[n.group] || 0) + 1; });
 var summary = Object.keys(groups).map(function (g) { return groups[g] + ' ' + g; }).join(', ');
 
-return nodes.length + ' notes, ' + links.length + ' links' + (summary ? ' (' + summary + ')' : '');
+return nodes.length + ' notes, ' + links.length + ' links' + (summary ? ' (' + summary + ')' : '')
+  + (embNote ? ' | ' + embNote : '');
 

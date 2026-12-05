@@ -30,13 +30,15 @@ Ollama install and the same model.
 
 1. **Ollama** — https://ollama.com/download (about 1 GB)
 2. **A model** — 6.5 GB is the sweet spot (see [docs/MODELS.md](docs/MODELS.md))
-3. That is it. No Python, no Node, no pip, no API key.
+3. **An embedding model** — 274 MB, optional but strongly recommended
+4. That is it. No Python, no Node, no pip, no API key.
 
 ```bash
 ollama pull abliterant/qwen3.5-rana:9b-q4_K_M
+ollama pull nomic-embed-text
 ```
 
-Total disk: roughly 8 GB.
+Total disk: roughly 8.3 GB.
 
 ---
 
@@ -108,6 +110,9 @@ It indexes `~/jarvis/*.md`, your remembered facts in `~/.jarvis/captures` and yo
 notes folder, so the map is never empty. Re-run `make-galaxy.js` after adding
 notes. Chrome is needed for the mic and the voice.
 
+The same run also builds `~/.jarvis/embeddings.json` if `nomic-embed-text` is
+pulled, which is what gives the Mac agent semantic note search.
+
 ---
 
 ## What it can actually do
@@ -151,7 +156,10 @@ Everything lives in `~/.jarvis/`:
 ```
 
 **Notes.** Point it at a markdown folder and it answers from your own writing
-instead of the web. It auto-detects `~/Notes`, `~/Documents/Notes`, `~/Obsidian`,
+instead of the web. With `nomic-embed-text` pulled (274 MB), search works on
+meaning rather than words: ask "what do I charge for a subscription" and it finds
+the note that only says "pricing tiers". Without it, it falls back to keyword
+matching. It auto-detects `~/Notes`, `~/Documents/Notes`, `~/Obsidian`,
 `~/Documents/Obsidian`, `~/Desktop/Notes` and an iCloud Obsidian vault. Override
 with a line in `config.txt`:
 

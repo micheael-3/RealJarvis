@@ -50,3 +50,19 @@ is not `qwen2.5:1.5b`. To force one, edit `pickModel()` in `mac/jarvis.js`.
 A 9B at q4 on Apple silicon runs comfortably in conversation. The first reply
 after launch is slow, 20 to 60 seconds, because the model has to load into memory.
 After that it is responsive. On an Intel Mac, expect it to feel sluggish.
+
+## The embedding model (274 MB)
+
+Separate from the chat model, and worth every megabyte:
+
+```bash
+ollama pull nomic-embed-text
+```
+
+`make-galaxy.js` uses it to turn every note into a vector, so note search matches
+on meaning instead of words. Without it, "what do I charge for a subscription"
+misses a note that only says "pricing tiers", because the two share no words. With
+it, that note ranks first.
+
+At 274 MB it is the cheapest upgrade in this repo. If it is not installed, note
+search quietly falls back to keyword matching.

@@ -59,6 +59,7 @@ function stripHtml(h) {
 
 var HOME = sh('printf %s "$HOME"').trim();
 var DIR = HOME + '/.jarvis';
+var SAY_VOICE = (sh('say -v "?" 2>/dev/null | grep -ci daniel') > 0) ? '-v Daniel ' : '';
 var MEM_FILE = DIR + '/memory.txt';
 var NOTES_FILE = DIR + '/notes.txt';
 var CFG_FILE = DIR + '/config.txt';
@@ -267,9 +268,75 @@ function countNotes(dir) {
   return parseInt(n, 10) || 0;
 }
 
+// ------------------------------------------------------- semantic note search
+// embeddings from nomic-embed-text, built by make-galaxy.js, so "what do I
+// charge for a subscription" finds a note that only says "pricing tiers".
+
+var EMB_PATH = DIR + '/embeddings.json';
+var EMB_CACHE = null;
+
+function loadEmbeddings() {
+  if (EMB_CACHE !== null) return EMB_CACHE;
+  var raw = sh('cat ' + q(EMB_PATH) + ' 2>/dev/null');
+  if (!raw || raw.indexOf('ERROR:') === 0 || !raw.trim()) { EMB_CACHE = false; return false; }
+  try { EMB_CACHE = JSON.parse(raw); } catch (e) { EMB_CACHE = false; }
+  return EMB_CACHE;
+}
+
+function embedQuery(text) {
+  var tmp = DIR + '/.embed-query.json';
+  var payload = JSON.stringify({ model: 'nomic-embed-text', input: [String(text).slice(0, 2000)] });
+  sh("cat > " + q(tmp) + " <<'EJSON'\n" + payload + "\nEJSON");
+  var out = sh('curl -s -m 30 -X POST http://127.0.0.1:11434/api/embed '
+    + '-H "Content-Type: application/json" --data-binary @' + q(tmp));
+  sh('rm -f ' + q(tmp));
+  try {
+    var j = JSON.parse(out);
+    if (j.embeddings && j.embeddings[0]) return j.embeddings[0];
+    if (j.embedding) return j.embedding;
+  } catch (e) { /* fall through to keyword search */ }
+  return null;
+}
+
+function cosine(a, b) {
+  var dot = 0, na = 0, nb = 0;
+  var n = Math.min(a.length, b.length);
+  for (var i = 0; i < n; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  if (!na || !nb) return 0;
+  return dot / Math.sqrt(na * nb);
+}
+
+function semanticNotes(query, k) {
+  var db = loadEmbeddings();
+  if (!db || !db.items || !db.items.length) return null;
+  var qv = embedQuery(query);
+  if (!qv) return null;
+  var scored = db.items.map(function (it) {
+    return { it: it, s: cosine(qv, it.vec) };
+  });
+  scored.sort(function (a, b) { return b.s - a.s; });
+  var hits = [];
+  for (var i = 0; i < scored.length && hits.length < k; i++) {
+    if (scored[i].s < 0.3) break;
+    hits.push(scored[i]);
+  }
+  if (!hits.length) return null;
+  return hits.map(function (h) {
+    return '## ' + h.it.title + '\n' + h.it.excerpt;
+  }).join('\n\n').slice(0, 4500);
+}
+
 function searchNotes(query) {
   query = String(query || '').trim();
   if (!query) return 'No query given.';
+
+  var semantic = semanticNotes(query, 4);
+  if (semantic) return semantic;
+
   var roots = [];
   if (NOTES_DIR) roots.push(NOTES_DIR);
   roots.push(CAP_DIR);
@@ -697,7 +764,7 @@ function main() {
     HISTORY.push({ role: 'assistant', content: last });
     if (HISTORY.length > 20) HISTORY = HISTORY.slice(-20);
 
-    if (SPEAK) sh('(say ' + q(last.slice(0, 600)) + ' &)');
+    if (SPEAK) sh('(say ' + SAY_VOICE + q(last.slice(0, 600)) + ' 2>/dev/null &)');
   }
 }
 
