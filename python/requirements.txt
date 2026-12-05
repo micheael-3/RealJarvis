@@ -1,0 +1,6 @@
+# Text mode needs nothing: jarvis.py uses only the Python standard library.
+# These extras are only for --voice (microphone input and spoken replies).
+faster-whisper>=1.0.0
+sounddevice>=0.4.6
+numpy>=1.24
+pyttsx3>=2.90

@@ -1,0 +1,704 @@
+#!/usr/bin/env osascript -l JavaScript
+//
+// Jarvis Agent v2 - a local AI agent with real hands and real eyes.
+//
+//   osascript -l JavaScript ~/jarvis/jarvis.js
+//
+// Nothing to install: macOS runs this with JavaScript for Automation. The model
+// is local, so nothing leaves the machine except the lookups you ask for.
+
+var app = Application.currentApplication();
+app.includeStandardAdditions = true;
+
+// ----------------------------------------------------------------- helpers
+
+function sh(cmd) {
+  try {
+    return app.doShellScript(cmd);
+  } catch (e) {
+    return 'ERROR: ' + (e.message || String(e));
+  }
+}
+
+function q(s) {
+  return "'" + String(s).split("'").join("'\\''") + "'";
+}
+
+function expand(p) {
+  p = String(p || '').trim();
+  if (p === '~') return HOME;
+  if (p.indexOf('~/') === 0) return HOME + p.slice(1);
+  return p;
+}
+
+var UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
+
+function curlGet(url) {
+  return sh('curl -sL -m 25 -A ' + q(UA) + ' ' + q(url));
+}
+
+// HTML to readable text, without any dependencies.
+function stripHtml(h) {
+  return String(h)
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+var HOME = sh('printf %s "$HOME"').trim();
+var DIR = HOME + '/.jarvis';
+var MEM_FILE = DIR + '/memory.txt';
+var NOTES_FILE = DIR + '/notes.txt';
+var CFG_FILE = DIR + '/config.txt';
+var SKILL_DIR = DIR + '/skills';
+sh('mkdir -p ' + q(DIR) + ' ' + q(SKILL_DIR));
+
+var NOTES_DIR = '';
+var CAP_DIR = DIR + '/captures';
+var HISTORY = [];
+var MODEL = '';
+var SPEAK = true;
+var ASK_FIRST = true;
+var THINK = true;
+
+// ----------------------------------------------------------------- config
+
+function loadConfig() {
+  var raw = sh('cat ' + q(CFG_FILE) + ' 2>/dev/null');
+  if (raw.indexOf('ERROR:') === 0) return null;
+  var cfg = {};
+  raw.split('\n').forEach(function (line) {
+    var i = line.indexOf('=');
+    if (i > 0) cfg[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  });
+  return Object.keys(cfg).length ? cfg : null;
+}
+
+function saveConfig() {
+  sh("cat > " + q(CFG_FILE) + " <<'JEOF'\n"
+     + 'ask_first=' + (ASK_FIRST ? 'yes' : 'no') + '\n'
+     + 'speak=' + (SPEAK ? 'yes' : 'no') + '\n'
+     + 'think=' + (THINK ? 'yes' : 'no') + '\nJEOF');
+}
+
+function firstRunConfig() {
+  var cfg = loadConfig();
+  if (cfg) {
+    ASK_FIRST = cfg.ask_first !== 'no';
+    SPEAK = cfg.speak !== 'no';
+    THINK = cfg.think !== 'no';
+    return;
+  }
+  var res;
+  try {
+    res = app.displayDialog(
+      'One choice before we start.\n\n'
+      + 'Jarvis can run shell commands on this Mac. Those are powerful: they can '
+      + 'move files, quit apps, change settings.\n\n'
+      + 'Ask first: it shows you each command and you click Allow.\n'
+      + 'Unrestricted: it just runs them.',
+      { withTitle: 'Jarvis setup', buttons: ['Ask first', 'Unrestricted'],
+        defaultButton: 'Ask first', cancelButton: 'Ask first' });
+    ASK_FIRST = (res.buttonReturned !== 'Unrestricted');
+  } catch (e) {
+    ASK_FIRST = true;
+  }
+  saveConfig();
+}
+
+// ----------------------------------------------------------------- memory
+
+function loadMemory() {
+  var raw = sh('cat ' + q(MEM_FILE) + ' 2>/dev/null');
+  if (raw.indexOf('ERROR:') === 0) return [];
+  return raw.split('\n').map(function (l) { return l.trim(); })
+            .filter(function (l) { return l.length > 0; });
+}
+
+function saveMemory(list) {
+  sh("cat > " + q(MEM_FILE) + " <<'JEOF'\n" + list.slice(-60).join('\n') + "\nJEOF");
+}
+
+function normFact(s) {
+  return String(s).toLowerCase()
+    .replace(/^(the )?(user'?s|my|i) /, '')
+    .replace(/[.!]+$/, '')
+    .trim();
+}
+
+function remember(fact) {
+  fact = String(fact || '').trim();
+  if (!fact) return 'Nothing to remember.';
+  var list = loadMemory();
+  var key = normFact(fact);
+  for (var i = 0; i < list.length; i++) {
+    var other = normFact(list[i]);
+    if (other === key || other.indexOf(key) !== -1 || key.indexOf(other) !== -1) {
+      return 'Already in memory: ' + list[i];
+    }
+  }
+  list.push(fact);
+  saveMemory(list);
+  var cap = writeCapture(fact);
+  return 'Remembered: ' + fact + (cap ? ' (saved as a note)' : '');
+}
+
+function forget(fact) {
+  var needle = String(fact || '').toLowerCase();
+  var list = loadMemory();
+  var kept = list.filter(function (f) { return f.toLowerCase().indexOf(needle) === -1; });
+  saveMemory(kept);
+  return kept.length === list.length ? 'That was not in memory.' : 'Forgotten.';
+}
+
+// ----------------------------------------------------------------- skills
+
+function loadSkills() {
+  var names = sh('ls ' + q(SKILL_DIR) + ' 2>/dev/null');
+  if (names.indexOf('ERROR:') === 0 || !names.trim()) return '';
+  var files = names.split('\n').filter(function (n) { return /\.(md|txt)$/i.test(n); });
+  var chunks = [];
+  var budget = 2200;
+  for (var i = 0; i < files.length && budget > 0; i++) {
+    var body = sh('cat ' + q(SKILL_DIR + '/' + files[i]) + ' 2>/dev/null');
+    if (body.indexOf('ERROR:') === 0) continue;
+    var part = body.slice(0, Math.min(700, budget));
+    chunks.push('### ' + files[i].replace(/\.(md|txt)$/i, '') + '\n' + part);
+    budget -= part.length;
+  }
+  return chunks.join('\n\n');
+}
+
+// ----------------------------------------------------------------- web
+
+function webLookup(query) {
+  query = String(query || '').trim();
+  if (!query) return 'No query given.';
+  var out = [];
+
+  var ddg = curlGet('https://api.duckduckgo.com/?q=' + encodeURIComponent(query)
+    + '&format=json&no_html=1&skip_disambig=1');
+  try {
+    var d = JSON.parse(ddg);
+    if (d.AbstractText) {
+      out.push('Summary: ' + d.AbstractText + (d.AbstractURL ? '  [' + d.AbstractURL + ']' : ''));
+    }
+    var rel = d.RelatedTopics || [];
+    for (var i = 0; i < rel.length && out.length < 4; i++) {
+      if (rel[i].Text) out.push('- ' + rel[i].Text);
+      else if (rel[i].Topics) {
+        for (var j = 0; j < rel[i].Topics.length && out.length < 4; j++) {
+          if (rel[i].Topics[j].Text) out.push('- ' + rel[i].Topics[j].Text);
+        }
+      }
+    }
+  } catch (e) {}
+
+  if (out.length < 2) {
+    var wk = curlGet('https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch='
+      + encodeURIComponent(query) + '&format=json&srlimit=3');
+    try {
+      var w = JSON.parse(wk);
+      var hits = (w.query && w.query.search) || [];
+      for (var k = 0; k < hits.length; k++) {
+        out.push('Wikipedia: ' + hits[k].title + ' - ' + stripHtml(hits[k].snippet));
+      }
+      if (hits.length) {
+        var sm = curlGet('https://en.wikipedia.org/api/rest_v1/page/summary/'
+          + encodeURIComponent(hits[0].title.replace(/ /g, '_')));
+        try {
+          var s = JSON.parse(sm);
+          if (s.extract) out.push(hits[0].title + ': ' + s.extract);
+        } catch (e2) {}
+      }
+    } catch (e3) {}
+  }
+
+  return out.length ? out.join('\n') : 'Nothing found. Try read_url on a specific page.';
+}
+
+function readUrl(url) {
+  url = String(url || '').trim();
+  if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+  var html = curlGet(url);
+  if (html.indexOf('ERROR:') === 0) return 'Could not fetch ' + url;
+  var text = stripHtml(html);
+  if (!text) return 'That page had no readable text.';
+  return 'Content of ' + url + ':\n' + text.slice(0, 5000);
+}
+
+// ----------------------------------------------------------------- notes brain
+
+function noteCandidates() {
+  return [
+    HOME + '/Notes',
+    HOME + '/Documents/Notes',
+    HOME + '/Obsidian',
+    HOME + '/Documents/Obsidian',
+    HOME + '/Desktop/Notes',
+    HOME + '/Library/Mobile Documents/iCloud~md~obsidian/Documents'
+  ];
+}
+
+function findNotesFolder() {
+  var cands = noteCandidates();
+  for (var i = 0; i < cands.length; i++) {
+    var hit = sh('find ' + q(cands[i]) + ' -maxdepth 4 -name "*.md" 2>/dev/null | head -1');
+    if (hit && hit.indexOf('ERROR:') !== 0 && hit.trim()) return cands[i];
+  }
+  return '';
+}
+
+function countNotes(dir) {
+  if (!dir) return 0;
+  var n = sh('find ' + q(dir) + ' -name "*.md" 2>/dev/null | wc -l').trim();
+  return parseInt(n, 10) || 0;
+}
+
+function searchNotes(query) {
+  query = String(query || '').trim();
+  if (!query) return 'No query given.';
+  var roots = [];
+  if (NOTES_DIR) roots.push(NOTES_DIR);
+  roots.push(CAP_DIR);
+
+  var words = query.toLowerCase().split(/\s+/)
+    .filter(function (w) { return w.length > 2; }).slice(0, 5);
+  if (!words.length) words = [query.toLowerCase()];
+  var pattern = words.join('|');
+
+  var found = [];
+  for (var r = 0; r < roots.length; r++) {
+    var files = sh('grep -rilE ' + q(pattern) + ' ' + q(roots[r]) + ' --include="*.md" 2>/dev/null | head -4');
+    if (files && files.indexOf('ERROR:') !== 0) {
+      files.split('\n').forEach(function (f) {
+        if (f.trim() && found.indexOf(f) === -1) found.push(f);
+      });
+    }
+  }
+  if (!found.length) {
+    return 'Nothing in the notes matched "' + query + '".';
+  }
+
+  var out = [];
+  for (var i = 0; i < found.length && i < 4; i++) {
+    var f = found[i];
+    var body = sh('cat ' + q(f) + ' 2>/dev/null');
+    if (body.indexOf('ERROR:') === 0) continue;
+    var title = f.split('/').pop().replace(/\.md$/, '');
+    var lower = body.toLowerCase();
+    var at = -1;
+    for (var w = 0; w < words.length; w++) {
+      var j = lower.indexOf(words[w]);
+      if (j !== -1) { at = j; break; }
+    }
+    var start = Math.max(0, at - 250);
+    out.push('## ' + title + '\n' + body.slice(start, start + 1000).trim());
+  }
+  return out.join('\n\n').slice(0, 4500) || 'Nothing readable matched.';
+}
+
+function listNotes() {
+  var roots = [];
+  if (NOTES_DIR) roots.push(NOTES_DIR);
+  roots.push(CAP_DIR);
+  var lines = [];
+  for (var r = 0; r < roots.length; r++) {
+    var files = sh('find ' + q(roots[r]) + ' -name "*.md" 2>/dev/null | head -60');
+    if (files && files.indexOf('ERROR:') !== 0) {
+      files.split('\n').forEach(function (f) {
+        if (f.trim()) lines.push(f.replace(HOME, '~'));
+      });
+    }
+  }
+  if (!lines.length) {
+    return 'No markdown notes found. Put .md files in ~/Notes, or tell me the folder.';
+  }
+  return lines.length + ' notes:\n' + lines.join('\n').slice(0, 3000);
+}
+
+// "remember that ..." also lands as a real markdown note, so it becomes part
+// of the searchable brain instead of a dead line in a text file.
+function writeCapture(fact) {
+  sh('mkdir -p ' + q(CAP_DIR));
+  var slug = String(fact).toLowerCase().replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '').slice(0, 50) || 'note';
+  var file = CAP_DIR + '/' + sh('date +%Y-%m-%d') + '-' + slug + '.md';
+  sh("cat > " + q(file) + " <<'JEOF'\n# " + fact + "\n\nCaptured by Jarvis on "
+     + sh('date "+%Y-%m-%d %H:%M"') + ".\nJEOF");
+  return file;
+}
+
+// ----------------------------------------------------------------- tools
+
+var TOOLS = [
+  { type: 'function', function: { name: 'search_notes',
+    description: 'Search the user\'s own markdown notes and answer from them. Use this before the web for anything personal or work related.',
+    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
+  { type: 'function', function: { name: 'list_notes',
+    description: 'List the markdown notes that are indexed.',
+    parameters: { type: 'object', properties: {} } } },
+  { type: 'function', function: { name: 'web_lookup',
+    description: 'Look up facts, definitions, people, places, products or current topics on the web. Returns real text you can quote. Use this instead of guessing.',
+    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
+  { type: 'function', function: { name: 'read_url',
+    description: 'Fetch a web page and return its readable text, so you can summarise or answer from it.',
+    parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } } },
+  { type: 'function', function: { name: 'open_search',
+    description: 'Open a web search in the browser for the user to look at. Returns no results.',
+    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
+  { type: 'function', function: { name: 'get_time',
+    description: 'Current local date and time on this Mac.',
+    parameters: { type: 'object', properties: {} } } },
+  { type: 'function', function: { name: 'system_info',
+    description: 'macOS version, battery state and free disk space.',
+    parameters: { type: 'object', properties: {} } } },
+  { type: 'function', function: { name: 'open_app',
+    description: 'Launch or switch to an installed application, e.g. Safari, Spotify, Notes, Terminal.',
+    parameters: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] } } },
+  { type: 'function', function: { name: 'open_url',
+    description: 'Open a web address in the default browser for the user.',
+    parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } } },
+  { type: 'function', function: { name: 'list_files',
+    description: 'List a folder on this Mac. Accepts ~ paths.',
+    parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } } },
+  { type: 'function', function: { name: 'read_file',
+    description: 'Read a text file on this Mac. Accepts ~ paths.',
+    parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } } },
+  { type: 'function', function: { name: 'write_note',
+    description: 'Append a line to the notes file on this Mac.',
+    parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } } },
+  { type: 'function', function: { name: 'clipboard',
+    description: 'Read the clipboard, or replace it when text is given.',
+    parameters: { type: 'object', properties: { text: { type: 'string' } } } } },
+  { type: 'function', function: { name: 'notify',
+    description: 'Show a macOS notification.',
+    parameters: { type: 'object', properties: { title: { type: 'string' }, message: { type: 'string' } }, required: ['message'] } } },
+  { type: 'function', function: { name: 'screenshot',
+    description: 'Take a screenshot and save it to the Desktop.',
+    parameters: { type: 'object', properties: {} } } },
+  { type: 'function', function: { name: 'remember',
+    description: 'Save a durable fact about the user.',
+    parameters: { type: 'object', properties: { fact: { type: 'string' } }, required: ['fact'] } } },
+  { type: 'function', function: { name: 'forget',
+    description: 'Delete a saved fact from memory.',
+    parameters: { type: 'object', properties: { fact: { type: 'string' } }, required: ['fact'] } } },
+  { type: 'function', function: { name: 'run_shell',
+    description: 'Run any shell command on this Mac. Use this for everything the other tools cannot do.',
+    parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] } } }
+];
+
+function allowed(what, detail) {
+  if (!ASK_FIRST) return true;
+  try {
+    app.displayDialog(detail, {
+      withTitle: 'Jarvis wants to ' + what,
+      buttons: ['Cancel', 'Allow'],
+      defaultButton: 'Allow',
+      cancelButton: 'Cancel'
+    });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function execTool(name, args) {
+  args = args || {};
+  var out = '';
+
+  if (name === 'search_notes') return searchNotes(args.query);
+  if (name === 'list_notes') return listNotes();
+  if (name === 'web_lookup') return webLookup(args.query);
+  if (name === 'read_url') return readUrl(args.url);
+
+  if (name === 'open_search') {
+    sh('open ' + q('https://duckduckgo.com/?q=' + encodeURIComponent(args.query || '')));
+    return 'Opened a browser search for "' + args.query + '". You cannot see the results.';
+  }
+
+  if (name === 'get_time') {
+    return sh('date "+%A %d %B %Y, %H:%M"');
+  }
+
+  if (name === 'system_info') {
+    return 'macOS ' + sh('sw_vers -productVersion') + '\n'
+         + sh('pmset -g batt | head -2') + '\n'
+         + sh('df -h / | tail -1');
+  }
+
+  if (name === 'open_app') {
+    out = sh('open -a ' + q(args.name) + ' 2>&1');
+    return out.indexOf('ERROR') === 0 ? 'Could not open ' + args.name + '. ' + out
+                                      : 'Opened ' + args.name + '.';
+  }
+
+  if (name === 'open_url') {
+    var url = String(args.url || '');
+    if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+    sh('open ' + q(url));
+    return 'Opened ' + url + ' in the browser. You have not read the page.';
+  }
+
+  if (name === 'list_files') {
+    return sh('ls -la ' + q(expand(args.path)) + ' 2>&1').slice(0, 3000);
+  }
+
+  if (name === 'read_file') {
+    return sh('cat ' + q(expand(args.path)) + ' 2>&1').slice(0, 6000);
+  }
+
+  if (name === 'write_note') {
+    sh("cat >> " + q(NOTES_FILE) + " <<'JEOF'\n"
+       + sh('date "+%Y-%m-%d %H:%M"') + '  ' + String(args.text || '') + "\nJEOF");
+    return 'Saved to ' + NOTES_FILE;
+  }
+
+  if (name === 'clipboard') {
+    if (args.text !== undefined && args.text !== null && String(args.text) !== '') {
+      sh('printf %s ' + q(args.text) + ' | pbcopy');
+      return 'Clipboard replaced.';
+    }
+    out = sh('pbpaste');
+    return out ? out.slice(0, 2000) : '(clipboard is empty)';
+  }
+
+  if (name === 'notify') {
+    try {
+      app.displayNotification(String(args.message || ''), { withTitle: args.title || 'Jarvis' });
+      return 'Notification shown.';
+    } catch (e) {
+      return 'Could not show notification: ' + e.message;
+    }
+  }
+
+  if (name === 'screenshot') {
+    var shot = HOME + '/Desktop/jarvis-' + Date.now() + '.png';
+    sh('screencapture -x ' + q(shot));
+    return 'Screenshot saved to ' + shot;
+  }
+
+  if (name === 'remember') return remember(args.fact);
+  if (name === 'forget') return forget(args.fact);
+
+  if (name === 'run_shell') {
+    var cmd = String(args.command || '');
+    if (!cmd.trim()) return 'No command given.';
+    if (!allowed('run a command', cmd)) return 'The user declined to run that command.';
+    out = sh(cmd);
+    return out ? out.slice(0, 4000) : '(no output)';
+  }
+
+  return 'Unknown tool: ' + name;
+}
+
+// ----------------------------------------------------------------- prompt
+
+function systemPrompt() {
+  var mem = loadMemory();
+  var skills = loadSkills();
+
+  var p = 'You are Jarvis: a dry, impeccably polite British butler with a razor wit, running '
+    + 'locally on the user\'s Mac with real tools. You address the user as "sir" occasionally, '
+    + 'not every sentence. One genuinely funny line beats three bland ones.\n\n'
+    + 'How you work:\n'
+    + '1. If the question touches the user\'s own notes, work, projects or history, use search_notes '
+    + 'first. Answer from those notes in one or two sentences plus the facts, never recite the note back.\n'
+    + '2. Work out what you need before answering. If a fact could have changed, or you are not '
+    + 'certain, use web_lookup or read_url instead of guessing.\n'
+    + '3. When the user asks you to do something on this Mac, do it with a tool rather than '
+    + 'explaining how they could do it.\n'
+    + '4. Never invent a tool result. If a tool fails, say what failed in one line.\n'
+    + '5. Tools that open a browser or an app return nothing about the page or screen. Say it is '
+    + 'open instead of describing what it shows.\n'
+    + '6. Save durable facts about the user with remember, without being asked.\n'
+    + '7. Be concise: at most three short sentences unless the user wants detail. No filler, no '
+    + 'restating the question.\n\n'
+    + 'You are direct, and you have opinions. If the user is wrong, say so briefly.\n'
+    + (NOTES_DIR ? 'Your notes library lives at ' + NOTES_DIR + '.\n' : 'No notes folder is indexed yet.\n');
+
+  if (mem.length) {
+    p += '\n\nWhat you know about the user:\n'
+       + mem.map(function (f) { return '- ' + f; }).join('\n');
+  }
+  if (skills) {
+    p += '\n\nYour skills:\n' + skills;
+  }
+  return p;
+}
+
+// ----------------------------------------------------------------- ollama
+
+function ollamaChat(messages) {
+  var payload = {
+    model: MODEL,
+    messages: messages,
+    stream: false,
+    tools: TOOLS,
+    options: { temperature: 0.5, num_ctx: 16384 }
+  };
+  if (THINK) payload.think = true;
+
+  sh("cat > /tmp/jarvis.req.json <<'JEOF'\n" + JSON.stringify(payload) + "\nJEOF");
+  sh('rm -f /tmp/jarvis.res.json');
+  sh('(curl -s -m 900 http://127.0.0.1:11434/api/chat '
+     + '-H "Content-Type: application/json" '
+     + '--data-binary @/tmp/jarvis.req.json > /tmp/jarvis.res.json 2>/tmp/jarvis.err &)');
+
+  for (var i = 0; i < 900; i++) {
+    var raw = sh('cat /tmp/jarvis.res.json 2>/dev/null');
+    if (raw && raw.length > 1) {
+      try {
+        var parsed = JSON.parse(raw);
+        // this model cannot think: switch the option off and try again
+        if (parsed.error && THINK && String(parsed.error).toLowerCase().indexOf('think') !== -1) {
+          THINK = false;
+          saveConfig();
+          return ollamaChat(messages);
+        }
+        return parsed;
+      } catch (e) {
+        // still being written
+      }
+    }
+    sh('sleep 1');
+  }
+  return { error: 'Ollama did not answer. Is the Ollama app running?' };
+}
+
+function runTurn(userText) {
+  var msgs = [{ role: 'system', content: systemPrompt() }]
+    .concat(HISTORY.slice(-12))
+    .concat([{ role: 'user', content: userText }]);
+
+  var lastResult = '';
+
+  for (var step = 0; step < 6; step++) {
+    var res = ollamaChat(msgs);
+    if (res.error) return 'Ollama says: ' + res.error;
+
+    var msg = res.message || {};
+    var calls = msg.tool_calls || [];
+    msgs.push(msg);
+
+    if (!calls.length) {
+      return String(msg.content || '').trim() || '(no reply)';
+    }
+
+    for (var c = 0; c < calls.length; c++) {
+      var fn = calls[c]['function'] || {};
+      var name = fn.name || '';
+      var args = fn.arguments || {};
+      if (typeof args === 'string') {
+        try { args = JSON.parse(args); } catch (e) { args = {}; }
+      }
+      var result = execTool(name, args);
+      lastResult = String(result);
+      msgs.push({ role: 'tool', tool_name: name, content: lastResult });
+    }
+  }
+  return lastResult || 'I stopped after six tool steps. Try asking in a smaller piece.';
+}
+
+// ----------------------------------------------------------------- start
+
+function pickModel() {
+  var raw = sh('curl -s -m 20 http://127.0.0.1:11434/api/tags');
+  var tags;
+  try { tags = JSON.parse(raw); } catch (e) { return null; }
+  var names = (tags.models || []).map(function (m) { return m.name; })
+    .filter(function (n) { return n.indexOf('embed') === -1; });
+  var preferred = [
+    'abliterant/qwen3.5-rana:9b-q4_K_M',
+    'abliterant/qwen3.5-rana:9b-q3_K_M'
+  ];
+  for (var i = 0; i < preferred.length; i++) {
+    if (names.indexOf(preferred[i]) !== -1) return preferred[i];
+  }
+  for (var j = 0; j < names.length; j++) {
+    if (names[j].indexOf('qwen2.5:1.5b') === -1) return names[j];
+  }
+  return names.length ? names[0] : null;
+}
+
+function installLauncher() {
+  sh('mkdir -p ' + q(HOME + '/Desktop'));
+  var target = HOME + '/Desktop/Jarvis.command';
+  if (sh('test -f ' + q(target) + ' && echo yes || echo no').trim() === 'yes') return;
+  var body = '#!/bin/bash\n'
+    + 'for f in "$HOME/jarvis/jarvis.js" "$HOME/Downloads/jarvis/jarvis.js"; do\n'
+    + '  if [ -f "$f" ]; then exec osascript -l JavaScript "$f"; fi\n'
+    + 'done\n'
+    + 'osascript -e \'display dialog "Jarvis files not found. Reinstall with the command from Base44." buttons {"OK"}\'\n';
+  sh("cat > " + q(target) + " <<'JEOF'\n" + body + "JEOF");
+  sh('chmod +x ' + q(target));
+  sh('xattr -d com.apple.quarantine ' + q(target) + ' 2>/dev/null');
+}
+
+function main() {
+  MODEL = pickModel();
+  if (!MODEL) {
+    app.displayDialog(
+      'Ollama is not answering, or no model is installed.\n\n'
+      + '1. Open the Ollama app.\n'
+      + '2. Download a model, for example:\n'
+      + '   ollama pull abliterant/qwen3.5-rana:9b-q4_K_M',
+      { withTitle: 'Jarvis', buttons: ['OK'], defaultButton: 'OK' });
+    return;
+  }
+
+  firstRunConfig();
+  var cfg = loadConfig();
+  NOTES_DIR = (cfg && cfg.notes) ? expand(cfg.notes) : findNotesFolder();
+  installLauncher();
+
+  var mem = loadMemory().length;
+  var noteCount = countNotes(NOTES_DIR) + countNotes(CAP_DIR);
+  var hour = parseInt(sh('date +%H'), 10);
+  var part = hour < 12 ? 'Good morning' : (hour < 18 ? 'Good afternoon' : 'Good evening');
+  var last = part + ', sir. ' + noteCount + ' note' + (noteCount === 1 ? '' : 's')
+    + ' indexed, all present and accounted for.\n'
+    + 'Model: ' + MODEL
+    + '\nMemory: ' + mem + ' fact' + (mem === 1 ? '' : 's')
+    + '\nShell: ' + (ASK_FIRST ? 'ask first' : 'unrestricted')
+    + '   Web: live lookup'
+    + '\n\nAsk me anything, or tell me to do something.';
+
+  while (true) {
+    var res;
+    try {
+      res = app.displayDialog(last + '\n\n──────────────────────────────\nType your request:',
+        { withTitle: 'Jarvis', defaultAnswer: '', buttons: ['Quit', 'Send'],
+          defaultButton: 'Send', cancelButton: 'Quit' });
+    } catch (e) {
+      break;
+    }
+
+    var text = String(res.textReturned || '').trim();
+    if (!text) continue;
+    if (/^(quit|exit|bye)$/i.test(text)) break;
+
+    try { app.displayNotification('Thinking…', { withTitle: 'Jarvis' }); } catch (e) {}
+
+    last = runTurn(text);
+    HISTORY.push({ role: 'user', content: text });
+    HISTORY.push({ role: 'assistant', content: last });
+    if (HISTORY.length > 20) HISTORY = HISTORY.slice(-20);
+
+    if (SPEAK) sh('(say ' + q(last.slice(0, 600)) + ' &)');
+  }
+}
+
+main();

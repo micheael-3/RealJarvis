@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jarvis</title>
+<style>
+  :root{
+    --bg:#0b0f14; --panel:#111820; --panel2:#16202b; --line:#22303d;
+    --text:#e6edf3; --dim:#8b9bab; --accent:#3ddc97; --accent2:#2bb37b; --user:#1d2a38;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;
+    display:flex;flex-direction:column;overflow:hidden}
+  header{display:flex;align-items:center;gap:12px;padding:12px 18px;
+    border-bottom:1px solid var(--line);background:var(--panel)}
+  .logo{font-weight:650;letter-spacing:.4px;font-size:16px}
+  .logo span{color:var(--accent)}
+  .dot{width:8px;height:8px;border-radius:50%;background:#444}
+  .dot.on{background:var(--accent);box-shadow:0 0 8px var(--accent)}
+  .dot.off{background:#e5534b}
+  #status{color:var(--dim);font-size:12.5px}
+  select,button,textarea{font:inherit;color:var(--text)}
+  select{background:var(--panel2);border:1px solid var(--line);border-radius:8px;
+    padding:6px 10px;max-width:320px}
+  .spacer{flex:1}
+  main{flex:1;display:flex;min-height:0}
+  #chat{flex:1;overflow-y:auto;padding:22px 20px 8px;display:flex;
+    flex-direction:column;gap:14px}
+  .msg{max-width:min(760px,92%);padding:11px 15px;border-radius:14px;
+    white-space:pre-wrap;word-wrap:break-word}
+  .me{align-self:flex-end;background:var(--user);border:1px solid #26374a;
+    border-bottom-right-radius:4px}
+  .ai{align-self:flex-start;background:var(--panel2);border:1px solid var(--line);
+    border-bottom-left-radius:4px}
+  .ai:empty{display:none}
+  .tool{align-self:flex-start;color:var(--dim);font-size:12.5px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:2px 6px}
+  footer{border-top:1px solid var(--line);background:var(--panel);padding:12px 16px}
+  .row{display:flex;gap:10px;align-items:flex-end}
+  textarea{flex:1;resize:none;background:var(--panel2);border:1px solid var(--line);
+    border-radius:12px;padding:11px 13px;max-height:150px;outline:none}
+  textarea:focus{border-color:var(--accent2)}
+  .btn{background:var(--accent);color:#06120c;border:none;border-radius:12px;
+    padding:11px 18px;font-weight:600;cursor:pointer}
+  .btn:hover{background:var(--accent2)}
+  .btn.ghost{background:transparent;border:1px solid var(--line);color:var(--dim);
+    padding:9px 13px;font-weight:500}
+  .btn.ghost.active{border-color:var(--accent);color:var(--accent)}
+  .btn:disabled{opacity:.45;cursor:default}
+  aside{width:290px;border-left:1px solid var(--line);background:var(--panel);
+    overflow-y:auto;padding:16px}
+  aside h3{margin:0 0 8px;font-size:12px;letter-spacing:.9px;text-transform:uppercase;
+    color:var(--dim);font-weight:600}
+  aside section{margin-bottom:22px}
+  .fact{display:flex;gap:8px;align-items:flex-start;background:var(--panel2);
+    border:1px solid var(--line);border-radius:9px;padding:8px 10px;margin-bottom:7px;
+    font-size:13px}
+  .fact p{margin:0;flex:1}
+  .x{background:none;border:none;color:var(--dim);cursor:pointer;font-size:15px;
+    line-height:1;padding:0 2px}
+  .x:hover{color:#e5534b}
+  .empty{color:#5d6d7d;font-size:12.5px;font-style:italic}
+  .banner{margin:0 0 14px;padding:10px 14px;border-radius:10px;font-size:13px;
+    background:#2a1c1c;border:1px solid #5a2b2b;color:#f0b6b0;display:none}
+  .banner code{background:#1a1212;padding:1px 5px;border-radius:4px}
+  @media (max-width:820px){aside{display:none}}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">Jarvis<span>.</span></div>
+  <div class="dot" id="dot"></div>
+  <div id="status">connecting to Ollama…</div>
+  <div class="spacer"></div>
+  <select id="model" title="Model"></select>
+  <button class="btn ghost" id="voice" title="Speak replies">🔊 Voice off</button>
+</header>
+
+<main>
+  <div id="chat">
+    <div class="banner" id="banner"></div>
+  </div>
+  <aside>
+    <section>
+      <h3>Memory</h3>
+      <div id="memory"></div>
+      <button class="btn ghost" id="exportMem" style="width:100%;margin-top:8px">Save memory to file</button>
+    </section>
+    <section>
+      <h3>Conversation</h3>
+      <button class="btn ghost" id="clear" style="width:100%">Clear chat</button>
+    </section>
+    <section>
+      <h3>About</h3>
+      <div class="empty" style="font-style:normal">Everything stays on this computer. Memory is saved in this browser only.</div>
+    </section>
+  </aside>
+</main>
+
+<footer>
+  <div class="row">
+    <button class="btn ghost" id="mic" title="Speak instead of typing">🎙</button>
+    <textarea id="input" rows="1" placeholder="Ask Jarvis anything…  (Enter to send)"></textarea>
+    <button class="btn" id="send">Send</button>
+  </div>
+</footer>
+
+<script>
+const API = 'http://localhost:11434';
+const chatEl = document.getElementById('chat');
+const inputEl = document.getElementById('input');
+const sendEl = document.getElementById('send');
+const modelEl = document.getElementById('model');
+const voiceEl = document.getElementById('voice');
+const micEl = document.getElementById('mic');
+const bannerEl = document.getElementById('banner');
+
+let MODEL = localStorage.getItem('jarvis.model') || 'qwen2.5:1.5b';
+let HISTORY = [];
+let SPEAK = localStorage.getItem('jarvis.speak') === '1';
+let busy = false;
+
+/* ---------------------------------------------------------------- memory */
+function memory() {
+  try { return JSON.parse(localStorage.getItem('jarvis.memory') || '[]'); }
+  catch (e) { return []; }
+}
+function saveMemory(list) {
+  localStorage.setItem('jarvis.memory', JSON.stringify(list.slice(-80)));
+  renderMemory();
+}
+function renderMemory() {
+  const box = document.getElementById('memory');
+  const list = memory();
+  box.innerHTML = list.length ? '' : '<div class="empty">Nothing yet. Say “remember that…”.</div>';
+  list.forEach((f, i) => {
+    const row = document.createElement('div');
+    row.className = 'fact';
+    const p = document.createElement('p'); p.textContent = f;
+    const x = document.createElement('button'); x.className = 'x'; x.textContent = '×';
+    x.title = 'Forget this';
+    x.onclick = () => { const l = memory(); l.splice(i, 1); saveMemory(l); };
+    row.appendChild(p); row.appendChild(x);
+    box.appendChild(row);
+  });
+}
+
+/* ---------------------------------------------------------------- tools */
+const TOOLS = [
+  {type:'function', function:{name:'get_time', description:'Get the current local date and time.',
+    parameters:{type:'object', properties:{}}}},
+  {type:'function', function:{name:'web_search', description:'Open a web search in the browser.',
+    parameters:{type:'object', properties:{query:{type:'string'}}, required:['query']}}},
+  {type:'function', function:{name:'open_website', description:'Open a website in the browser.',
+    parameters:{type:'object', properties:{url:{type:'string'}}, required:['url']}}},
+  {type:'function', function:{name:'remember', description:'Save a durable fact about the user.',
+    parameters:{type:'object', properties:{fact:{type:'string'}}, required:['fact']}}},
+  {type:'function', function:{name:'forget', description:'Delete a saved fact from memory.',
+    parameters:{type:'object', properties:{fact:{type:'string'}}, required:['fact']}}},
+  {type:'function', function:{name:'save_note', description:'Save a note to a file.',
+    parameters:{type:'object', properties:{text:{type:'string'}}, required:['text']}}},
+];
+
+function runTool(name, args) {
+  args = args || {};
+  if (name === 'get_time') {
+    return new Date().toLocaleString(undefined,
+      {weekday:'long', year:'numeric', month:'long', day:'numeric',
+       hour:'2-digit', minute:'2-digit'});
+  }
+  if (name === 'web_search') {
+    window.open('https://duckduckgo.com/?q=' + encodeURIComponent(args.query || ''), '_blank');
+    return 'Opened a browser search for: ' + args.query +
+      '. No results were read, so you do not know the answer. Tell the user the search is open.';
+  }
+  if (name === 'open_website') {
+    let u = (args.url || '').trim();
+    if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+    window.open(u, '_blank');
+    return 'Opened ' + u + '. You have not read the page.';
+  }
+  if (name === 'remember') {
+    const fact = (args.fact || '').trim();
+    if (!fact) return 'Nothing to remember.';
+    const list = memory();
+    if (list.some(f => f.toLowerCase() === fact.toLowerCase())) return 'Already in memory.';
+    list.push(fact); saveMemory(list);
+    return 'Remembered: ' + fact;
+  }
+  if (name === 'forget') {
+    const needle = (args.fact || '').toLowerCase();
+    const list = memory();
+    const kept = list.filter(f => !f.toLowerCase().includes(needle));
+    saveMemory(kept);
+    return kept.length === list.length ? 'That was not in memory.' : 'Forgotten.';
+  }
+  if (name === 'save_note') {
+    const text = (args.text || '').trim();
+    if (!text) return 'Nothing to save.';
+    const notes = JSON.parse(localStorage.getItem('jarvis.notes') || '[]');
+    notes.push({at: new Date().toISOString(), text});
+    localStorage.setItem('jarvis.notes', JSON.stringify(notes));
+    return 'Note saved.';
+  }
+  return 'Unknown tool: ' + name;
+}
+
+/* ---------------------------------------------------------------- prompt */
+function systemPrompt() {
+  const mem = memory();
+  let p = 'You are Jarvis, a personal assistant. Be concise, warm and dependable. '
+    + 'Answer in at most three short sentences unless asked for detail. '
+    + 'Use tools when they give a real answer instead of a guess. '
+    + 'Never invent the result of a tool call. Tools that open a browser never return page '
+    + 'contents, so say the page is open instead of guessing what it says. '
+    + 'Save durable facts with remember when the user tells you something worth keeping.';
+  if (mem.length) p += '\n\nWhat you know about the user:\n' + mem.map(f => '- ' + f).join('\n');
+  return p;
+}
+
+/* ---------------------------------------------------------------- ollama */
+function showBanner(html) {
+  bannerEl.style.display = 'block';
+  bannerEl.innerHTML = html;
+}
+function hideBanner() { bannerEl.style.display = 'none'; }
+
+async function loadModels() {
+  try {
+    const r = await fetch(API + '/api/tags');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    const names = (d.models || []).map(m => m.name).sort();
+    if (!names.length) throw new Error('no models');
+    if (!names.includes(MODEL)) MODEL = names.includes('qwen2.5:1.5b') ? 'qwen2.5:1.5b' : names[0];
+    modelEl.innerHTML = '';
+    names.forEach(n => {
+      const o = document.createElement('option');
+      o.value = n; o.textContent = n; o.selected = (n === MODEL);
+      modelEl.appendChild(o);
+    });
+    document.getElementById('dot').className = 'dot on';
+    document.getElementById('status').textContent = 'ready';
+    hideBanner();
+    return true;
+  } catch (e) {
+    document.getElementById('dot').className = 'dot off';
+    document.getElementById('status').textContent = 'Ollama not reachable';
+    showBanner('<b>Can’t reach Ollama on this computer.</b><br>'
+      + '1. Open the Ollama app (or run <code>ollama serve</code>).<br>'
+      + '2. If it is running, allow this page: close Ollama, run '
+      + '<code>setx OLLAMA_ORIGINS "*"</code> in PowerShell, reopen Ollama, then reload this page.');
+    return false;
+  }
+}
+
+async function streamChat(messages, onToken) {
+  const res = await fetch(API + '/api/chat', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({model: MODEL, messages, stream: true, tools: TOOLS,
+                          options: {temperature: 0.6, num_ctx: 4096}})
+  });
+  if (!res.ok) throw new Error('Ollama HTTP ' + res.status);
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '', content = '', calls = [];
+  while (true) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, {stream: true});
+    const lines = buf.split('\n');
+    buf = lines.pop();
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let j; try { j = JSON.parse(line); } catch (e) { continue; }
+      const m = j.message || {};
+      if (m.content) { content += m.content; onToken && onToken(content); }
+      if (m.tool_calls && m.tool_calls.length) calls = m.tool_calls;
+      if (j.error) throw new Error(j.error);
+    }
+  }
+  return {content, calls};
+}
+
+/* ---------------------------------------------------------------- chat */
+function bubble(cls) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + cls;
+  chatEl.appendChild(d);
+  chatEl.scrollTop = chatEl.scrollHeight;
+  return d;
+}
+function toolChip(name, result) {
+  const d = document.createElement('div');
+  d.className = 'tool';
+  d.textContent = '⚙ ' + name + ' → ' + String(result).slice(0, 150);
+  chatEl.appendChild(d);
+  chatEl.scrollTop = chatEl.scrollHeight;
+}
+function speak(text) {
+  if (!SPEAK || !window.speechSynthesis) return;
+  const u = new SpeechSynthesisUtterance(text);
+  u.rate = 1.03;
+  speechSynthesis.cancel();
+  speechSynthesis.speak(u);
+}
+
+async function send() {
+  const text = inputEl.value.trim();
+  if (!text || busy) return;
+  inputEl.value = ''; inputEl.style.height = 'auto';
+  bubble('me').textContent = text;
+  busy = true; sendEl.disabled = true;
+
+  const msgs = [{role:'system', content: systemPrompt()}]
+    .concat(HISTORY.slice(-12))
+    .concat([{role:'user', content: text}]);
+
+  const out = bubble('ai');
+  let finalText = '';
+  try {
+    for (let i = 0; i < 5; i++) {
+      out.textContent = '';
+      const {content, calls} = await streamChat(msgs, t => {
+        out.textContent = t;
+        chatEl.scrollTop = chatEl.scrollHeight;
+      });
+
+      if (!calls.length) { finalText = content.trim(); break; }
+
+      msgs.push({role:'assistant', content: content || '', tool_calls: calls});
+      for (const c of calls) {
+        const name = (c.function && c.function.name) || '';
+        let args = (c.function && c.function.arguments) || {};
+        if (typeof args === 'string') { try { args = JSON.parse(args); } catch (e) { args = {}; } }
+        const result = runTool(name, args);
+        toolChip(name, result);
+        msgs.push({role:'tool', tool_name: name, content: String(result)});
+      }
+    }
+    if (!finalText) finalText = '(no reply)';
+    out.textContent = finalText;
+    HISTORY.push({role:'user', content: text}, {role:'assistant', content: finalText});
+    if (HISTORY.length > 20) HISTORY = HISTORY.slice(-20);
+    speak(finalText);
+  } catch (e) {
+    out.textContent = 'Error: ' + e.message;
+    showBanner('The request to Ollama failed. Is the Ollama app running?');
+  }
+  busy = false; sendEl.disabled = false; inputEl.focus();
+}
+
+/* ---------------------------------------------------------------- events */
+sendEl.onclick = send;
+inputEl.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+});
+inputEl.addEventListener('input', () => {
+  inputEl.style.height = 'auto';
+  inputEl.style.height = Math.min(inputEl.scrollHeight, 150) + 'px';
+});
+modelEl.onchange = () => {
+  MODEL = modelEl.value;
+  localStorage.setItem('jarvis.model', MODEL);
+  document.getElementById('status').textContent = 'ready · ' + MODEL;
+};
+voiceEl.onclick = () => {
+  SPEAK = !SPEAK;
+  localStorage.setItem('jarvis.speak', SPEAK ? '1' : '0');
+  voiceEl.textContent = SPEAK ? '🔊 Voice on' : '🔊 Voice off';
+  voiceEl.classList.toggle('active', SPEAK);
+  if (!SPEAK && window.speechSynthesis) speechSynthesis.cancel();
+};
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null;
+micEl.onclick = () => {
+  if (!SR) { toolChip('voice', 'Voice input needs Chrome or Edge.'); return; }
+  if (rec) { rec.stop(); rec = null; micEl.classList.remove('active'); return; }
+  rec = new SR();
+  rec.lang = navigator.language || 'en-US';
+  rec.interimResults = false;
+  micEl.classList.add('active');
+  rec.onresult = e => {
+    inputEl.value = (inputEl.value + ' ' + e.results[0][0].transcript).trim();
+    inputEl.dispatchEvent(new Event('input'));
+    send();
+  };
+  rec.onend = () => { rec = null; micEl.classList.remove('active'); };
+  rec.onerror = () => { rec = null; micEl.classList.remove('active'); };
+  rec.start();
+};
+document.getElementById('clear').onclick = () => {
+  HISTORY = [];
+  [...chatEl.querySelectorAll('.msg, .tool')].forEach(n => n.remove());
+  bubble('ai').textContent = 'Fresh start. What do you need?';
+};
+document.getElementById('exportMem').onclick = () => {
+  const blob = new Blob(['# Jarvis memory\n' + memory().map(f => '- ' + f).join('\n') + '\n'],
+                        {type: 'text/markdown'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'jarvis-memory.md';
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+
+voiceEl.textContent = SPEAK ? '🔊 Voice on' : '🔊 Voice off';
+voiceEl.classList.toggle('active', SPEAK);
+renderMemory();
+loadModels().then(ok => {
+  if (ok) bubble('ai').textContent = 'Ready. Type, or hit 🎙 and talk.';
+});
+inputEl.focus();
+</script>
+</body>
+</html>
