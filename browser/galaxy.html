@@ -103,6 +103,7 @@
   <div class="answer" id="answer"></div>
   <div class="bar">
     <input id="ask" placeholder="Ask your notes anything…" autocomplete="off">
+    <button id="brain" title="Switch between the local model and a free cloud model">Local</button>
     <button id="mic" title="Speak">Mic</button>
     <button id="send">Ask</button>
   </div>
@@ -127,6 +128,13 @@
   var NODES = DATA ? DATA.nodes : [];
   var LINKS = DATA ? DATA.links : [];
   var MODEL = 'qwen2.5:1.5b';
+  var OR_MODEL = 'google/gemma-4-31b-it:free';
+  var OR_KEY = '';
+  var PROVIDER = 'local';
+  try {
+    OR_KEY = localStorage.getItem('jarvis.or_key') || '';
+    PROVIDER = localStorage.getItem('jarvis.brain') || 'local';
+  } catch (e) { /* some file:// setups block storage */ }
   var highlight = new Set();
   var Graph = null;
 
@@ -333,6 +341,41 @@
     + 'Never recite the note back. If the notes do not cover it, say so in one line and stop. '
     + 'Address the user as "sir" occasionally, not every time.';
 
+  function askCloud(context, question, picked) {
+    status('thinking… (cloud)');
+    fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + OR_KEY
+      },
+      body: JSON.stringify({
+        model: OR_MODEL,
+        temperature: 0.4,
+        max_tokens: 500,
+        messages: [
+          { role: 'system', content: SYSTEM },
+          { role: 'user', content: 'Notes:\n' + context + '\n\nQuestion: ' + question }
+        ]
+      })
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      status('');
+      if (j.error) {
+        throw new Error(j.error.message || ('code ' + j.error.code) || 'refused');
+      }
+      var answer = String((((j.choices || [])[0] || {}).message || {}).content || '').trim();
+      if (!answer) answer = 'No answer, sir.';
+      showAnswer(answer);
+      speak(answer);
+      focusNodes(picked);
+    }).catch(function (err) {
+      status('');
+      var why = (err && err.message) ? err.message : 'no answer from the cloud';
+      showAnswer('The free cloud brain refused: ' + why
+        + '. Click Cloud once to go back to the local model.');
+    });
+  }
+
   function ask(question) {
     question = String(question || '').trim();
     if (!question) return;
@@ -345,11 +388,16 @@
       return;
     }
 
-    status('thinking…');
     var context = picked.map(function (n) {
       return '## ' + n.label + '\n' + n.excerpt;
     }).join('\n\n');
 
+    if (PROVIDER === 'cloud' && OR_KEY) {
+      askCloud(context, question, picked);
+      return;
+    }
+
+    status('thinking…');
     fetch(OLLAMA + '/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -378,6 +426,40 @@
       speak('I cannot reach Ollama, sir.');
     });
   }
+
+  // --- brain switch -------------------------------------------------------
+  function paintBrain() {
+    var b = $('brain');
+    if (!b) return;
+    var cloud = (PROVIDER === 'cloud' && !!OR_KEY);
+    b.textContent = cloud ? 'Cloud' : 'Local';
+    b.style.color = cloud ? '#7fe7ff' : '';
+  }
+
+  $('brain').addEventListener('click', function () {
+    if (PROVIDER === 'cloud') {
+      PROVIDER = 'local';
+      try { localStorage.setItem('jarvis.brain', 'local'); } catch (e) {}
+      paintBrain();
+      status('Local brain: ' + MODEL);
+      return;
+    }
+    if (!OR_KEY) {
+      var k = window.prompt(
+        'Paste a free OpenRouter key (starts with sk-or-).\n\n'
+        + 'Get one at openrouter.ai/keys: sign in, Create Key, copy.',
+        '');
+      if (!k || !k.trim()) return;
+      OR_KEY = k.trim();
+      try { localStorage.setItem('jarvis.or_key', OR_KEY); } catch (e) {}
+    }
+    PROVIDER = 'cloud';
+    try { localStorage.setItem('jarvis.brain', 'cloud'); } catch (e) {}
+    paintBrain();
+    status('Cloud brain: ' + OR_MODEL + ' — ask me something');
+  });
+
+  paintBrain();
 
   // --- input --------------------------------------------------------------
   $('send').addEventListener('click', function () {

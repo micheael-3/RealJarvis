@@ -72,7 +72,10 @@ Ollama rather than shipped in the file.
 Jarvis can use a free OpenRouter model instead of a local one. Same tools, same
 memory, same notes. It is not private, and it is rate limited.
 
-1. Get a key at [openrouter.ai/keys](https://openrouter.ai/keys) (sign in, Create Key).
+1. Get a key at [openrouter.ai/keys](https://openrouter.ai/keys) (sign in with Google,
+   Create Key, copy the `sk-or-v1-...` value; it is shown once).
+   In the galaxy page, click **Local** in the answer bar, paste the key, and it turns
+   into **Cloud**. Click it again to go back. In the Mac agent, type `brain cloud`.
 2. Start Jarvis. If no local model is installed it offers to take the key; paste it.
 3. Later, type `brain cloud` or `brain local` to switch. The key is stored in
    `~/.jarvis/config.txt` and checked against the API the moment you paste it, so a
