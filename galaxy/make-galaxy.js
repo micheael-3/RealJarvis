@@ -247,6 +247,10 @@ var groups = {};
 nodes.forEach(function (n) { groups[n.group] = (groups[n.group] || 0) + 1; });
 var summary = Object.keys(groups).map(function (g) { return groups[g] + ' ' + g; }).join(', ');
 
-return nodes.length + ' notes, ' + links.length + ' links' + (summary ? ' (' + summary + ')' : '')
+// no top-level return: osascript evaluates this as a program, where a bare
+// return is a syntax error. Node hides that, which is how it slipped through.
+var report = nodes.length + ' notes, ' + links.length + ' links'
+  + (summary ? ' (' + summary + ')' : '')
   + (embNote ? ' | ' + embNote : '');
+try { console.log(report); } catch (e) { /* stdout is not always there */ }
 
