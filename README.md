@@ -40,6 +40,49 @@ ollama pull nomic-embed-text
 
 Total disk: roughly 8.3 GB.
 
+### If the 6.5 GB download will not finish
+
+Some connections drop near the end and Ollama starts the layer again. Two ways out:
+
+**Resume it in the background**, so a dropped connection does not lose progress:
+
+```bash
+nohup bash -c 'until ollama pull abliterant/qwen3.5-rana:9b-q4_K_M; do sleep 5; done' \
+  > ~/Downloads/pull.log 2>&1 &
+tail -f ~/Downloads/pull.log
+```
+
+**Or download the same weights from Hugging Face**, which resumes properly with
+`-C -` (re-run the same line as many times as you like, it continues where it
+stopped, 5.6 GB):
+
+```bash
+cd ~/Downloads
+curl -L -C - -o rana.gguf \
+  "https://huggingface.co/abliterant/Qwen3.5-9B-RANA-abliterated-GGUF/resolve/main/Qwen3.5-9B-RANA-abliterated-Q4_K_M.gguf"
+printf 'FROM ./rana.gguf\nPARAMETER num_ctx 16384\nPARAMETER temperature 1\nPARAMETER top_p 0.95\nPARAMETER top_k 20\nPARAMETER min_p 0\nPARAMETER repeat_penalty 1\nPARAMETER presence_penalty 1.5\n' > Modelfile
+ollama create rana -f Modelfile
+```
+
+That needs Ollama 0.40.5 or newer, because the Qwen 3.5 chat template is built into
+Ollama rather than shipped in the file.
+
+### The free cloud brain (no download at all)
+
+Jarvis can use a free OpenRouter model instead of a local one. Same tools, same
+memory, same notes. It is not private, and it is rate limited.
+
+1. Get a key at [openrouter.ai/keys](https://openrouter.ai/keys) (sign in, Create Key).
+2. Start Jarvis. If no local model is installed it offers to take the key; paste it.
+3. Later, type `brain cloud` or `brain local` to switch. The key is stored in
+   `~/.jarvis/config.txt` and checked against the API the moment you paste it, so a
+   bad key is rejected immediately and the greeting shows how many free requests
+   are left today.
+
+Good free models with tool calling: `google/gemma-4-31b-it:free` (the default),
+`nvidia/nemotron-3-ultra-550b-a55b:free`, `particle-ai/particle-1:free`. Change it
+with `openrouter_model=` in `~/.jarvis/config.txt`.
+
 ---
 
 ## Install

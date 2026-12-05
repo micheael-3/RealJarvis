@@ -70,6 +70,9 @@ var NOTES_DIR = '';
 var CAP_DIR = DIR + '/captures';
 var HISTORY = [];
 var MODEL = '';
+var PROVIDER = 'local';              // 'local' or 'openrouter'
+var OR_KEY = '';
+var OR_MODEL = 'google/gemma-4-31b-it:free';
 var SPEAK = true;
 var ASK_FIRST = true;
 var THINK = true;
@@ -88,10 +91,16 @@ function loadConfig() {
 }
 
 function saveConfig() {
-  sh("cat > " + q(CFG_FILE) + " <<'JEOF'\n"
-     + 'ask_first=' + (ASK_FIRST ? 'yes' : 'no') + '\n'
-     + 'speak=' + (SPEAK ? 'yes' : 'no') + '\n'
-     + 'think=' + (THINK ? 'yes' : 'no') + '\nJEOF');
+  var cfg = loadConfig() || {};
+  cfg.ask_first = ASK_FIRST ? 'yes' : 'no';
+  cfg.speak = SPEAK ? 'yes' : 'no';
+  cfg.think = THINK ? 'yes' : 'no';
+  cfg.brain = PROVIDER;
+  if (OR_KEY) cfg.openrouter_key = OR_KEY;
+  if (OR_MODEL) cfg.openrouter_model = OR_MODEL;
+  var lines = Object.keys(cfg).map(function (k) { return k + '=' + cfg[k]; });
+  sh("cat > " + q(CFG_FILE) + " <<'JEOF'\n" + lines.join('\n') + "\nJEOF");
+  sh('chmod 600 ' + q(CFG_FILE));
 }
 
 function firstRunConfig() {
@@ -100,6 +109,9 @@ function firstRunConfig() {
     ASK_FIRST = cfg.ask_first !== 'no';
     SPEAK = cfg.speak !== 'no';
     THINK = cfg.think !== 'no';
+    PROVIDER = (cfg.brain === 'openrouter') ? 'openrouter' : 'local';
+    OR_KEY = cfg.openrouter_key || '';
+    if (cfg.openrouter_model) OR_MODEL = cfg.openrouter_model;
     return;
   }
   var res;
@@ -645,6 +657,145 @@ function ollamaChat(messages) {
   return { error: 'Ollama did not answer. Is the Ollama app running?' };
 }
 
+// --------------------------------------------------------------- openrouter
+// A free cloud brain, for when the 6.5 GB download will not cooperate. Same
+// tools, same memory, same notes. Not private, and rate limited.
+
+function toOpenAI(msgs) {
+  return msgs.map(function (m) {
+    if (m.role === 'tool') {
+      return {
+        role: 'tool',
+        tool_call_id: m.tool_call_id || 'call_0',
+        content: String(m.content || '')
+      };
+    }
+    if (m.role === 'assistant' && m.tool_calls && m.tool_calls.length) {
+      return {
+        role: 'assistant',
+        content: m.content || '',
+        tool_calls: m.tool_calls.map(function (c, i) {
+          var fn = c['function'] || {};
+          var args = fn.arguments;
+          if (typeof args !== 'string') args = JSON.stringify(args || {});
+          return {
+            id: c.id || ('call_' + i),
+            type: 'function',
+            'function': { name: fn.name, arguments: args }
+          };
+        })
+      };
+    }
+    return { role: m.role, content: String(m.content || '') };
+  });
+}
+
+function openrouterChat(messages) {
+  var body = {
+    model: OR_MODEL,
+    messages: toOpenAI(messages),
+    tools: TOOLS,
+    tool_choice: 'auto',
+    temperature: 0.5,
+    max_tokens: 2000
+  };
+
+  sh("cat > /tmp/jarvis.or.json <<'JEOF'\n" + JSON.stringify(body) + "\nJEOF");
+  sh('rm -f /tmp/jarvis.or.res.json');
+  sh('(curl -s -m 300 https://openrouter.ai/api/v1/chat/completions '
+    + '-H "Content-Type: application/json" '
+    + '-H "Authorization: Bearer ' + OR_KEY + '" '
+    + '-H "X-Title: Jarvis" '
+    + '--data-binary @/tmp/jarvis.or.json > /tmp/jarvis.or.res.json 2>/dev/null &)');
+
+  for (var i = 0; i < 300; i++) {
+    var raw = sh('cat /tmp/jarvis.or.res.json 2>/dev/null');
+    if (raw && raw.length > 1) {
+      try {
+        var j = JSON.parse(raw);
+        if (j.error) {
+          return { error: String(j.error.message || j.error).slice(0, 300) };
+        }
+        var choice = (j.choices || [])[0] || {};
+        var m = choice.message || {};
+        var calls = (m.tool_calls || []).map(function (c) {
+          var fn = c['function'] || {};
+          return { id: c.id, 'function': { name: fn.name, arguments: fn.arguments } };
+        });
+        return {
+          message: {
+            role: 'assistant',
+            content: m.content || '',
+            tool_calls: calls
+          }
+        };
+      } catch (e) { /* still being written */ }
+    }
+    sh('sleep 1');
+  }
+  return { error: 'OpenRouter did not answer. Check your connection.' };
+}
+
+function askForKey() {
+  var res;
+  try {
+    res = app.displayDialog(
+      'Paste your OpenRouter API key.\n\n'
+      + 'Free one here: https://openrouter.ai/keys\n'
+      + 'Sign in, Create Key, copy the sk-or-... value.\n\n'
+      + 'Free models cost nothing but are rate limited to about 50 requests a day '
+      + 'unless you add a few dollars of credit.',
+      { withTitle: 'Jarvis: free cloud brain', defaultAnswer: '',
+        buttons: ['Cancel', 'Save'], defaultButton: 'Save', cancelButton: 'Cancel' });
+  } catch (e) { return ''; }
+  var k = String(res.textReturned || '').trim();
+  if (!k) return '';
+
+  var check = sh('curl -s -m 20 https://openrouter.ai/api/v1/key '
+    + '-H "Authorization: Bearer ' + k + '"');
+  var ok = false, detail = 'no answer from OpenRouter';
+  try {
+    var d = JSON.parse(check);
+    if (d.error) {
+      detail = String(d.error.message || d.error);
+    } else {
+      ok = true;
+      var f = (d.data || {}).free_model_daily_requests || {};
+      detail = f.limit
+        ? (f.remaining + ' of ' + f.limit + ' free requests left today')
+        : 'key accepted';
+    }
+  } catch (e) { /* leave detail as is */ }
+
+  if (!ok) {
+    try {
+      app.displayDialog('That key did not work.\n\n' + detail,
+        { withTitle: 'Jarvis', buttons: ['OK'], defaultButton: 'OK' });
+    } catch (e) {}
+    return '';
+  }
+
+  OR_KEY = k;
+  saveConfig();
+  try {
+    app.displayDialog('Free brain connected.\n\n' + detail + '\n\n'
+      + 'Each of my replies can use two or three requests when I reach for tools.',
+      { withTitle: 'Jarvis', buttons: ['OK'], defaultButton: 'OK' });
+  } catch (e) {}
+  return k;
+}
+
+function keyStatus() {
+  if (!OR_KEY) return '';
+  var raw = sh('curl -s -m 15 https://openrouter.ai/api/v1/key '
+    + '-H "Authorization: Bearer ' + OR_KEY + '"');
+  try {
+    var f = (JSON.parse(raw).data || {}).free_model_daily_requests || {};
+    if (f.limit) return f.remaining + '/' + f.limit + ' free requests left today';
+  } catch (e) { /* offline or bad key */ }
+  return '';
+}
+
 function runTurn(userText) {
   var msgs = [{ role: 'system', content: systemPrompt() }]
     .concat(HISTORY.slice(-12))
@@ -653,8 +804,10 @@ function runTurn(userText) {
   var lastResult = '';
 
   for (var step = 0; step < 6; step++) {
-    var res = ollamaChat(msgs);
-    if (res.error) return 'Ollama says: ' + res.error;
+    var res = (PROVIDER === 'openrouter') ? openrouterChat(msgs) : ollamaChat(msgs);
+    if (res.error) {
+      return (PROVIDER === 'openrouter' ? 'OpenRouter says: ' : 'Ollama says: ') + res.error;
+    }
 
     var msg = res.message || {};
     var calls = msg.tool_calls || [];
@@ -673,7 +826,12 @@ function runTurn(userText) {
       }
       var result = execTool(name, args);
       lastResult = String(result);
-      msgs.push({ role: 'tool', tool_name: name, content: lastResult });
+      msgs.push({
+        role: 'tool',
+        tool_name: name,
+        tool_call_id: calls[c].id || ('call_' + c),
+        content: lastResult
+      });
     }
   }
   return lastResult || 'I stopped after six tool steps. Try asking in a smaller piece.';
@@ -715,18 +873,45 @@ function installLauncher() {
 }
 
 function main() {
-  MODEL = pickModel();
-  if (!MODEL) {
-    app.displayDialog(
-      'Ollama is not answering, or no model is installed.\n\n'
-      + '1. Open the Ollama app.\n'
-      + '2. Download a model, for example:\n'
-      + '   ollama pull abliterant/qwen3.5-rana:9b-q4_K_M',
-      { withTitle: 'Jarvis', buttons: ['OK'], defaultButton: 'OK' });
-    return;
+  firstRunConfig();
+
+  if (PROVIDER === 'openrouter' && !OR_KEY) {
+    if (!askForKey()) PROVIDER = 'local';
   }
 
-  firstRunConfig();
+  if (PROVIDER === 'local') {
+    MODEL = pickModel();
+    if (!MODEL) {
+      var offer;
+      try {
+        offer = app.displayDialog(
+          'No local model is installed yet.\n\n'
+          + 'Downloading one is 6.5 GB. If that download is fighting you, paste a '
+          + 'free OpenRouter API key instead and Jarvis runs in seconds.\n\n'
+          + 'Free key: https://openrouter.ai/keys',
+          { withTitle: 'Jarvis', defaultAnswer: '',
+            buttons: ['Not now', 'Use free brain'],
+            defaultButton: 'Use free brain', cancelButton: 'Not now' });
+      } catch (e) { return; }
+
+      var pasted = String(offer.textReturned || '').trim();
+      if (pasted) {
+        OR_KEY = pasted;
+        PROVIDER = 'openrouter';
+        saveConfig();
+      } else {
+        app.displayDialog(
+          'Ollama is not answering, or no model is installed.\n\n'
+          + '1. Open the Ollama app.\n'
+          + '2. Download a model:\n'
+          + '   ollama pull abliterant/qwen3.5-rana:9b-q4_K_M\n\n'
+          + 'Or come back and use the free cloud brain.',
+          { withTitle: 'Jarvis', buttons: ['OK'], defaultButton: 'OK' });
+        return;
+      }
+    }
+  }
+
   var cfg = loadConfig();
   NOTES_DIR = (cfg && cfg.notes) ? expand(cfg.notes) : findNotesFolder();
   installLauncher();
@@ -737,7 +922,10 @@ function main() {
   var part = hour < 12 ? 'Good morning' : (hour < 18 ? 'Good afternoon' : 'Good evening');
   var last = part + ', sir. ' + noteCount + ' note' + (noteCount === 1 ? '' : 's')
     + ' indexed, all present and accounted for.\n'
-    + 'Model: ' + MODEL
+    + (PROVIDER === 'openrouter'
+        ? 'Brain: ' + OR_MODEL + ' (free cloud)'
+          + (keyStatus() ? '  ·  ' + keyStatus() : '')
+        : 'Model: ' + MODEL)
     + '\nMemory: ' + mem + ' fact' + (mem === 1 ? '' : 's')
     + '\nShell: ' + (ASK_FIRST ? 'ask first' : 'unrestricted')
     + '   Web: live lookup'
@@ -756,6 +944,28 @@ function main() {
     var text = String(res.textReturned || '').trim();
     if (!text) continue;
     if (/^(quit|exit|bye)$/i.test(text)) break;
+
+    var switchTo = text.match(/^brain\s+(local|cloud|openrouter)/i);
+    if (switchTo) {
+      if (/local/i.test(switchTo[1])) {
+        PROVIDER = 'local';
+        MODEL = pickModel() || MODEL;
+        saveConfig();
+        last = MODEL
+          ? 'Local brain on: ' + MODEL + '.'
+          : 'No local model is installed. Download one, then type "brain local" again.';
+      } else {
+        if (!OR_KEY) askForKey();
+        if (OR_KEY) {
+          PROVIDER = 'openrouter';
+          saveConfig();
+          last = 'Cloud brain on: ' + OR_MODEL + '. Same tools, same memory, same notes.';
+        } else {
+          last = 'No key saved, so I stayed on the local brain.';
+        }
+      }
+      continue;
+    }
 
     try { app.displayNotification('Thinking…', { withTitle: 'Jarvis' }); } catch (e) {}
 

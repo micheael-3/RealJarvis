@@ -83,3 +83,24 @@ copy in `~/.jarvis/captures/`.
 A 9B model on a laptop CPU is slow by nature. Options, in order of impact: close
 other memory-hungry apps, switch to the `q3_K_M` quantisation at 5.5 GB, or use a
 smaller model and accept weaker tool calling.
+
+## The model download keeps restarting
+
+`ollama pull` resumes partial layers, but a connection that dies during the digest
+check makes it start that layer over. Check free space first (`df -h ~`, you want
+10 GB), then either run the pull in a retry loop in the background (see the README)
+or fetch the identical weights from Hugging Face with `curl -C -`, which resumes
+cleanly and can be re-run as often as needed.
+
+## "OpenRouter says: ..." or a 429
+
+Free models have a daily request cap, and one Jarvis reply can spend two or three
+requests when it reaches for tools. Check what is left with:
+
+```bash
+curl -s https://openrouter.ai/api/v1/key -H "Authorization: Bearer YOUR_KEY"
+```
+
+The `free_model_daily_requests` block in that answer is the real number for your
+account. Adding a few dollars of credit raises the cap; type `brain local` to go
+back to the offline model.
