@@ -29,6 +29,8 @@ fi
 
 mkdir -p "$DEST"
 cp "$SRC" "$DEST/jarvis.js"
+[ -f "$HERE/browser/galaxy.html" ] && cp "$HERE/browser/galaxy.html" "$DEST/galaxy.html"
+[ -f "$HERE/galaxy/make-galaxy.js" ] && cp "$HERE/galaxy/make-galaxy.js" "$DEST/make-galaxy.js"
 echo "Agent installed at $DEST/jarvis.js"
 
 mkdir -p "$HOME/Desktop"

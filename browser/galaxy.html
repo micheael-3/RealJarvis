@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jarvis</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --ink: #e8f1f8;
+    --dim: #7d8fa3;
+    --line: rgba(140, 180, 210, 0.18);
+    --glass: rgba(10, 16, 24, 0.72);
+    --accent: #7fe7ff;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: #04070c; color: var(--ink);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+  }
+  #stars { position: fixed; inset: 0; z-index: 0; pointer-events: none; }
+  .star { position: absolute; width: 2px; height: 2px; border-radius: 50%; background: #fff; }
+  #graph { position: fixed; inset: 0; z-index: 1; }
+
+  header {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 5;
+    display: flex; align-items: baseline; gap: 14px;
+    padding: 18px 24px; pointer-events: none;
+  }
+  h1 {
+    margin: 0; font-size: 13px; letter-spacing: 0.34em; font-weight: 600;
+    text-transform: uppercase; color: var(--ink);
+  }
+  header .count { font-size: 12px; color: var(--dim); letter-spacing: 0.04em; }
+
+  aside {
+    position: fixed; top: 64px; right: 20px; width: 330px; max-height: calc(100vh - 190px);
+    z-index: 6; overflow-y: auto; padding: 20px;
+    background: var(--glass); backdrop-filter: blur(18px);
+    border: 1px solid var(--line); border-radius: 14px;
+    opacity: 0; transform: translateX(14px); transition: opacity .25s, transform .25s;
+    pointer-events: none;
+  }
+  aside.on { opacity: 1; transform: none; pointer-events: auto; }
+  aside .group { font-size: 10px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--accent); }
+  aside h2 { margin: 6px 0 12px; font-size: 17px; line-height: 1.25; font-weight: 600; }
+  aside p { margin: 0; font-size: 13px; color: #b6c6d4; white-space: pre-wrap; }
+
+  footer {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+    z-index: 7; width: min(620px, calc(100vw - 40px));
+  }
+  .answer {
+    margin-bottom: 10px; padding: 14px 16px; border-radius: 12px;
+    background: var(--glass); backdrop-filter: blur(18px);
+    border: 1px solid var(--line); font-size: 14px; color: #dbe8f2;
+    display: none;
+  }
+  .answer.on { display: block; }
+  .bar {
+    display: flex; gap: 8px; align-items: center;
+    background: var(--glass); backdrop-filter: blur(18px);
+    border: 1px solid var(--line); border-radius: 12px; padding: 8px 8px 8px 16px;
+  }
+  input {
+    flex: 1; border: 0; outline: 0; background: transparent; color: var(--ink);
+    font: inherit; padding: 8px 0;
+  }
+  input::placeholder { color: #5d7085; }
+  button {
+    border: 1px solid var(--line); background: rgba(127, 231, 255, 0.08);
+    color: var(--accent); font: inherit; font-size: 12px; letter-spacing: 0.06em;
+    padding: 8px 14px; border-radius: 8px; cursor: pointer;
+  }
+  button:hover { background: rgba(127, 231, 255, 0.16); }
+  button.rec { color: #ff8fa8; border-color: rgba(255, 143, 168, 0.5); }
+  .status { margin-top: 8px; text-align: center; font-size: 11px; letter-spacing: 0.14em;
+            text-transform: uppercase; color: var(--dim); min-height: 14px; }
+  .dead {
+    position: fixed; inset: 0; z-index: 9; display: none; place-content: center;
+    padding: 40px; text-align: center; background: rgba(4, 7, 12, 0.92);
+  }
+  .dead.on { display: grid; }
+  .dead code { color: var(--accent); font-size: 12px; word-break: break-all; }
+</style>
+</head>
+<body>
+<div id="stars"></div>
+<div id="graph"></div>
+
+<header>
+  <h1>Jarvis</h1>
+  <span class="count" id="count"></span>
+</header>
+
+<aside id="panel">
+  <div class="group" id="pgroup"></div>
+  <h2 id="ptitle"></h2>
+  <p id="pbody"></p>
+</aside>
+
+<footer>
+  <div class="answer" id="answer"></div>
+  <div class="bar">
+    <input id="ask" placeholder="Ask your notes anything…" autocomplete="off">
+    <button id="mic" title="Speak">Mic</button>
+    <button id="send">Ask</button>
+  </div>
+  <div class="status" id="status"></div>
+</footer>
+
+<div class="dead" id="dead">
+  <div>
+    <p id="deadmsg">No graph data found.</p>
+    <p><code>osascript -l JavaScript ~/jarvis/make-galaxy.js</code></p>
+  </div>
+</div>
+
+<script src="https://unpkg.com/3d-force-graph@1/dist/3d-force-graph.min.js"></script>
+<script src="graph-data.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  var OLLAMA = 'http://127.0.0.1:11434';
+  var DATA = window.GRAPH || null;
+  var NODES = DATA ? DATA.nodes : [];
+  var LINKS = DATA ? DATA.links : [];
+  var MODEL = 'qwen2.5:1.5b';
+  var highlight = new Set();
+  var Graph = null;
+
+  var PALETTE = ['#7fe7ff', '#ffb86b', '#b48cff', '#6bff9e', '#ff7ba8', '#ffe06b', '#8fa8ff'];
+
+  function colorFor(group) {
+    var h = 0;
+    for (var i = 0; i < group.length; i++) h = (h * 31 + group.charCodeAt(i)) % 9973;
+    return PALETTE[h % PALETTE.length];
+  }
+
+  function $(id) { return document.getElementById(id); }
+
+  // --- starfield ----------------------------------------------------------
+  (function stars() {
+    var box = $('stars');
+    var frag = document.createDocumentFragment();
+    for (var i = 0; i < 220; i++) {
+      var s = document.createElement('div');
+      s.className = 'star';
+      s.style.left = Math.random() * 100 + '%';
+      s.style.top = Math.random() * 100 + '%';
+      s.style.opacity = (0.12 + Math.random() * 0.6).toFixed(2);
+      if (Math.random() > 0.86) { s.style.width = '3px'; s.style.height = '3px'; }
+      frag.appendChild(s);
+    }
+    box.appendChild(frag);
+  })();
+
+  if (!DATA || !NODES.length) {
+    $('dead').classList.add('on');
+    return;
+  }
+
+  $('count').textContent = NODES.length + ' notes · ' + LINKS.length + ' links';
+
+  // --- graph --------------------------------------------------------------
+  if (!window.ForceGraph3D) {
+    $('deadmsg').textContent = 'The 3D library did not load. Check your internet connection and reload.';
+    $('dead').classList.add('on');
+    return;
+  }
+
+  var degree = {};
+  LINKS.forEach(function (l) {
+    var s = typeof l.source === 'object' ? l.source.id : l.source;
+    var t = typeof l.target === 'object' ? l.target.id : l.target;
+    degree[s] = (degree[s] || 0) + 1;
+    degree[t] = (degree[t] || 0) + 1;
+  });
+  NODES.forEach(function (n) { n.val = 2 + (degree[n.id] || 0) * 1.6; });
+
+  function endId(v) { return typeof v === 'object' ? v.id : v; }
+
+  Graph = ForceGraph3D({ controlType: 'orbit' })($('graph'))
+    .backgroundColor('rgba(0,0,0,0)')
+    .graphData({ nodes: NODES, links: LINKS })
+    .nodeLabel(function (n) { return n.label; })
+    .nodeVal(function (n) { return n.val; })
+    .nodeRelSize(3.4)
+    .nodeOpacity(1)
+    .nodeColor(function (n) {
+      if (!highlight.size) return colorFor(n.group);
+      return highlight.has(n.id) ? colorFor(n.group) : 'rgba(110,130,150,0.18)';
+    })
+    .linkColor(function (l) {
+      if (!highlight.size) return 'rgba(120,170,205,0.16)';
+      var on = highlight.has(endId(l.source)) && highlight.has(endId(l.target));
+      return on ? 'rgba(127,231,255,0.55)' : 'rgba(110,130,150,0.05)';
+    })
+    .linkWidth(0.6)
+    .linkOpacity(0.9)
+    .onNodeClick(function (n) { select(n); })
+    .onBackgroundClick(function () { clearFocus(); });
+
+  Graph.d3Force('charge').strength(-160);
+  Graph.d3Force('link').distance(60);
+
+  function refresh() {
+    Graph.nodeColor(Graph.nodeColor()).linkColor(Graph.linkColor());
+  }
+
+  function flyTo(node, ms) {
+    var d = Math.hypot(node.x || 0, node.y || 0, node.z || 0) || 1;
+    var r = 1 + 150 / d;
+    Graph.cameraPosition(
+      { x: (node.x || 0) * r, y: (node.y || 0) * r, z: (node.z || 0) * r },
+      node, ms || 1400
+    );
+  }
+
+  function neighbours(id) {
+    var out = [id];
+    LINKS.forEach(function (l) {
+      var s = endId(l.source), t = endId(l.target);
+      if (s === id) out.push(t);
+      if (t === id) out.push(s);
+    });
+    return out;
+  }
+
+  function select(node) {
+    highlight = new Set(neighbours(node.id));
+    refresh();
+    flyTo(node);
+    $('pgroup').textContent = node.group;
+    $('ptitle').textContent = node.label;
+    $('pbody').textContent = node.excerpt;
+    $('panel').classList.add('on');
+  }
+
+  function clearFocus() {
+    highlight = new Set();
+    refresh();
+    $('panel').classList.remove('on');
+  }
+
+  function focusNodes(list) {
+    highlight = new Set();
+    list.forEach(function (n) { neighbours(n.id).forEach(function (i) { highlight.add(i); }); });
+    refresh();
+    if (list.length === 1) flyTo(list[0]);
+    else if (list.length > 1) {
+      var cx = 0, cy = 0, cz = 0;
+      list.forEach(function (n) { cx += n.x || 0; cy += n.y || 0; cz += n.z || 0; });
+      cx /= list.length; cy /= list.length; cz /= list.length;
+      var d = Math.hypot(cx, cy, cz) || 1, r = 1 + 260 / d;
+      Graph.cameraPosition({ x: cx * r, y: cy * r, z: cz * r }, { x: cx, y: cy, z: cz }, 1600);
+    }
+    var top = list[0];
+    $('pgroup').textContent = top.group;
+    $('ptitle').textContent = top.label;
+    $('pbody').textContent = top.excerpt;
+    $('panel').classList.add('on');
+  }
+
+  // --- voice --------------------------------------------------------------
+  function speak(text) {
+    if (!('speechSynthesis' in window)) return;
+    var clean = String(text).replace(/[*_#`>]/g, '').slice(0, 600);
+    var u = new SpeechSynthesisUtterance(clean);
+    var voices = speechSynthesis.getVoices();
+    var brit = null;
+    for (var i = 0; i < voices.length; i++) {
+      if (/en[-_]GB/i.test(voices[i].lang)) { brit = voices[i]; break; }
+    }
+    if (brit) u.voice = brit;
+    u.rate = 1.03;
+    u.pitch = 0.98;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+  }
+
+  var greeted = false;
+  function greet() {
+    if (greeted) return;
+    greeted = true;
+    var h = new Date().getHours();
+    var part = h < 12 ? 'morning' : (h < 18 ? 'afternoon' : 'evening');
+    speak('Good ' + part + ', sir. ' + NODES.length + ' notes indexed, all present and accounted for.');
+  }
+  document.addEventListener('click', greet, { once: true });
+
+  // --- retrieval ----------------------------------------------------------
+  function retrieve(question, k) {
+    var words = String(question).toLowerCase()
+      .split(/[^a-z0-9\u00c0-\u024f]+/)
+      .filter(function (w) { return w.length > 2; });
+    if (!words.length) return [];
+    var scored = NODES.map(function (n) {
+      var label = n.label.toLowerCase();
+      var body = (n.excerpt || '').toLowerCase();
+      var s = 0;
+      words.forEach(function (w) {
+        if (label.indexOf(w) !== -1) s += 4;
+        var at = body.indexOf(w), hits = 0;
+        while (at !== -1 && hits < 12) { s += 1; hits++; at = body.indexOf(w, at + 1); }
+      });
+      return { n: n, s: s };
+    }).filter(function (x) { return x.s > 0; });
+    scored.sort(function (a, b) { return b.s - a.s; });
+    return scored.slice(0, k).map(function (x) { return x.n; });
+  }
+
+  // --- ollama -------------------------------------------------------------
+  function status(t) { $('status').textContent = t || ''; }
+
+  function showAnswer(t) {
+    $('answer').textContent = t;
+    $('answer').classList.add('on');
+  }
+
+  fetch(OLLAMA + '/api/tags').then(function (r) { return r.json(); }).then(function (j) {
+    var names = (j.models || []).map(function (m) { return m.name; })
+      .filter(function (n) { return n.indexOf('embed') === -1; });
+    for (var i = 0; i < names.length; i++) {
+      if (names[i].indexOf('rana') !== -1) { MODEL = names[i]; return; }
+    }
+    if (names.length) MODEL = names[0];
+  }).catch(function () { /* offline until asked */ });
+
+  var SYSTEM = 'You are Jarvis, a dry, impeccably polite British butler with a razor wit. '
+    + 'Answer ONLY from the notes given. One witty sentence plus the facts, two sentences maximum. '
+    + 'Never recite the note back. If the notes do not cover it, say so in one line and stop. '
+    + 'Address the user as "sir" occasionally, not every time.';
+
+  function ask(question) {
+    question = String(question || '').trim();
+    if (!question) return;
+
+    var picked = retrieve(question, 4);
+    if (!picked.length) {
+      var miss = 'Nothing in your notes covers that, sir. Try adding a note about it.';
+      showAnswer(miss);
+      speak(miss);
+      return;
+    }
+
+    status('thinking…');
+    var context = picked.map(function (n) {
+      return '## ' + n.label + '\n' + n.excerpt;
+    }).join('\n\n');
+
+    fetch(OLLAMA + '/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: MODEL,
+        stream: false,
+        think: false,
+        options: { temperature: 0.4, num_ctx: 8192 },
+        messages: [
+          { role: 'system', content: SYSTEM },
+          { role: 'user', content: 'Notes:\n' + context + '\n\nQuestion: ' + question }
+        ]
+      })
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      status('');
+      if (j.error) throw new Error(j.error);
+      var answer = (j.message && j.message.content || '').trim() || 'No answer, sir.';
+      showAnswer(answer);
+      speak(answer);
+      focusNodes(picked);
+    }).catch(function () {
+      status('');
+      var msg = 'I cannot reach Ollama, sir. Open the Ollama app, and if this page still '
+        + 'refuses, run this once: launchctl setenv OLLAMA_ORIGINS "*" then reopen Ollama.';
+      showAnswer(msg);
+      speak('I cannot reach Ollama, sir.');
+    });
+  }
+
+  // --- input --------------------------------------------------------------
+  $('send').addEventListener('click', function () {
+    ask($('ask').value);
+    $('ask').value = '';
+  });
+  $('ask').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { ask($('ask').value); $('ask').value = ''; }
+  });
+
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  $('mic').addEventListener('click', function () {
+    if (!SR) {
+      showAnswer('This browser has no speech recognition. Chrome does.');
+      return;
+    }
+    var rec = new SR();
+    rec.lang = 'en-GB';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onstart = function () { status('● listening…'); $('mic').classList.add('rec'); };
+    rec.onerror = function () { status('mic blocked. Allow the microphone in Chrome.'); $('mic').classList.remove('rec'); };
+    rec.onend = function () { $('mic').classList.remove('rec'); if ($('status').textContent.indexOf('listening') !== -1) status(''); };
+    rec.onresult = function (e) {
+      var said = e.results[0][0].transcript;
+      $('ask').value = said;
+      ask(said);
+      $('ask').value = '';
+    };
+    try { rec.start(); } catch (err) { status('mic already running'); }
+  });
+})();
+</script>
+</body>
+</html>

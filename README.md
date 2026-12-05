@@ -90,6 +90,24 @@ python3 jarvis.py --voice  # add microphone and speech
 `requirements.txt` is empty on purpose: text mode is standard library only.
 Install `faster-whisper sounddevice numpy pyttsx3` only if you want voice.
 
+### D. The galaxy (the interface from the prompt pack)
+
+A 3D map of your notes. Every note is a star, notes that mention each other are
+linked, and asking a question flies the camera to the source so you can see where
+the answer came from.
+
+```bash
+mkdir -p ~/jarvis && cd ~/jarvis
+curl -sLO https://raw.githubusercontent.com/micheael-3/RealJarvis/main/browser/galaxy.html
+curl -sLO https://raw.githubusercontent.com/micheael-3/RealJarvis/main/galaxy/make-galaxy.js
+osascript -l JavaScript make-galaxy.js
+open galaxy.html
+```
+
+It indexes `~/jarvis/*.md`, your remembered facts in `~/.jarvis/captures` and your
+notes folder, so the map is never empty. Re-run `make-galaxy.js` after adding
+notes. Chrome is needed for the mic and the voice.
+
 ---
 
 ## What it can actually do
@@ -182,6 +200,8 @@ everyone:
 jarvis/
 ├── mac/jarvis.js          native macOS agent (JavaScript for Automation)
 ├── browser/jarvis.html    single-file browser twin
+├── browser/galaxy.html    3D note galaxy with voice and fly-to-source
+├── galaxy/make-galaxy.js  scans your notes into graph data (no Python)
 ├── python/                optional terminal and localhost versions
 ├── skills/                example skill in markdown
 ├── docs/                  model guide and troubleshooting
