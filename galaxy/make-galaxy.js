@@ -77,6 +77,64 @@ if (notesRoot) {
   });
 }
 
+// --- a new install has no notes yet, so give the map something to orbit ---
+
+var totalFiles = 0;
+sources.forEach(function (src) { totalFiles += src.files.length; });
+
+if (!totalFiles) {
+  var seedDir = OUT + '/notes';
+  sh('mkdir -p ' + q(seedDir));
+  var seeds = [
+    {
+      name: 'Start here',
+      body: '# Start here\n\n'
+        + 'This is Jarvis, running on your own Mac. Nothing leaves the machine.\n\n'
+        + 'The stars around you are your notes. Every file in ~/Notes, your Obsidian '
+        + 'vault, and anything Jarvis remembers becomes a point of light. Lines join '
+        + 'notes that mention each other.\n\n'
+        + 'The bar along the bottom is where you talk. Ask a question, or tell me to '
+        + 'do something. See The galaxy for how to move around, and Things to try for '
+        + 'openers.\n\n'
+        + 'Drop your own .md files into ~/Notes and run make-galaxy.js again to add '
+        + 'them to the sky.'
+    },
+    {
+      name: 'The galaxy',
+      body: '# The galaxy\n\n'
+        + 'Drag to turn the map. Scroll to move closer. Click any star and the camera '
+        + 'flies to it and opens the note underneath.\n\n'
+        + 'Colours are folders: notes, remembered facts, and Jarvis\'s own docs each '
+        + 'get their own shade. A dense cluster usually means one topic you write '
+        + 'about a lot.\n\n'
+        + 'The answer bar reads from these notes first, then dives to the star it used, '
+        + 'so you can see where a claim came from. It listens through the microphone '
+        + 'and speaks its answers.\n\n'
+        + 'If you want this to be the first thing you see, open Start here.'
+    },
+    {
+      name: 'Things to try',
+      body: '# Things to try\n\n'
+        + 'Say these out loud or type them:\n\n'
+        + '- What is on my plate today?\n'
+        + '- Remember that I park on level three.\n'
+        + '- What do my notes say about pricing?\n'
+        + '- Open Spotify and play something quiet.\n'
+        + '- What is the weather in Limassol?\n\n'
+        + 'Anything I should hold on to, say "remember that ..." and it is written to '
+        + 'disk, not just this conversation.\n\n'
+        + 'New to this? Start here. Curious about the map? The galaxy.'
+    }
+  ];
+  seeds.forEach(function (sd) {
+    var path = seedDir + '/' + sd.name + '.md';
+    if (sh('test -f ' + q(path) + ' && echo yes || echo no').trim() === 'yes') return;
+    sh("cat > " + q(path) + " <<'JEOF'\n" + sd.body + "\nJEOF");
+  });
+  var seeded = mdFiles(seedDir, 20);
+  if (seeded.length) sources.push({ group: 'Getting started', files: seeded });
+}
+
 // --- build nodes and links ------------------------------------------------
 
 var nodes = [];
@@ -124,6 +182,19 @@ if (!nodes.length) {
 
 var payload = JSON.stringify({ nodes: nodes, links: links, built: new Date().toString() });
 sh("cat > " + q(OUT + '/graph-data.js') + " <<'GEOF'\nwindow.GRAPH = " + payload + ";\nGEOF");
+
+// --- a Desktop icon that opens the interface with one double-click --------
+
+var webloc = HOME + '/Desktop/Jarvis Galaxy.webloc';
+if (sh('test -f ' + q(webloc) + ' && echo yes || echo no').trim() !== 'yes') {
+  sh('mkdir -p ' + q(HOME + '/Desktop'));
+  var plist = '<?xml version="1.0" encoding="UTF-8"?>\n'
+    + '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+    + '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+    + '<plist version="1.0"><dict><key>URL</key><string>file://'
+    + OUT + '/galaxy.html</string></dict></plist>\n';
+  sh("cat > " + q(webloc) + " <<'JEOF'\n" + plist + "JEOF");
+}
 
 // --- embeddings, so note search works on meaning and not just words --------
 

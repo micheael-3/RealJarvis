@@ -156,6 +156,11 @@ notes. Chrome is needed for the mic and the voice.
 The same run also builds `~/.jarvis/embeddings.json` if `nomic-embed-text` is
 pulled, which is what gives the Mac agent semantic note search.
 
+On a fresh install with no notes anywhere it writes three starter notes to
+`~/jarvis/notes`, so the sky is never empty and the map has something to show. It
+also drops a **Jarvis Galaxy** icon on your Desktop, which opens the interface with
+one double-click from then on.
+
 ---
 
 ## What it can actually do
