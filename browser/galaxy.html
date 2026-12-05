@@ -164,12 +164,34 @@
     box.appendChild(frag);
   })();
 
-  if (!DATA || !NODES.length) {
-    $('dead').classList.add('on');
-    return;
+  // If the builder has not run yet, or graph-data.js is missing, show a small
+  // demo map instead of a dead screen, and say which of the two it is.
+  var MAP_STATE = !DATA ? 'missing' : (!NODES.length ? 'empty' : 'live');
+
+  if (MAP_STATE !== 'live') {
+    NODES = [
+      { id: 0, label: 'Start here', group: 'Getting started',
+        excerpt: 'This is Jarvis, running on your own Mac. The stars are your notes. '
+          + 'The bar along the bottom is where you talk.' },
+      { id: 1, label: 'The galaxy', group: 'Getting started',
+        excerpt: 'Drag to turn the map, scroll to move closer, click a star to fly to it '
+          + 'and open the note underneath.' },
+      { id: 2, label: 'Things to try', group: 'Getting started',
+        excerpt: 'Ask about your notes, or tell me to remember something. Everything '
+          + 'stays on this machine.' }
+    ];
+    LINKS = [{ source: 0, target: 1 }, { source: 0, target: 2 }, { source: 1, target: 2 }];
   }
 
   $('count').textContent = NODES.length + ' notes · ' + LINKS.length + ' links';
+
+  if (MAP_STATE === 'missing') {
+    status('graph-data.js did not load, so this is a demo map. It should sit next to this '
+      + 'page in ' + location.pathname.replace(/[^/]+$/, ''));
+  } else if (MAP_STATE === 'empty') {
+    status('graph-data.js loaded but has no notes in it. Put .md files in ~/Notes, then '
+      + 'run make-galaxy.js again.');
+  }
 
   // --- graph --------------------------------------------------------------
   if (!window.ForceGraph3D) {

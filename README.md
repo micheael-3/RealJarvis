@@ -159,6 +159,10 @@ notes. Chrome is needed for the mic and the voice.
 The same run also builds `~/.jarvis/embeddings.json` if `nomic-embed-text` is
 pulled, which is what gives the Mac agent semantic note search.
 
+Safari will not load `graph-data.js` from a local file, so the builder also bakes
+the data into `galaxy-live.html`, a self-contained copy. **Open that one** (or the
+Jarvis Galaxy icon, which points at it). In Chrome either works.
+
 On a fresh install with no notes anywhere it writes three starter notes to
 `~/jarvis/notes`, so the sky is never empty and the map has something to show. It
 also drops a **Jarvis Galaxy** icon on your Desktop, which opens the interface with

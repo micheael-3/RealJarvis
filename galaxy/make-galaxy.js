@@ -183,18 +183,36 @@ if (!nodes.length) {
 var payload = JSON.stringify({ nodes: nodes, links: links, built: new Date().toString() });
 sh("cat > " + q(OUT + '/graph-data.js') + " <<'GEOF'\nwindow.GRAPH = " + payload + ";\nGEOF");
 
+// --- a self-contained copy ------------------------------------------------
+// Safari will not load graph-data.js from a local file, so bake the data into a
+// copy of the page. This is the one to open.
+
+var pageRaw = sh('cat ' + q(OUT + '/galaxy.html') + ' 2>/dev/null');
+var LIVE = OUT + '/galaxy-live.html';
+var liveMade = false;
+
+if (pageRaw.indexOf('ERROR:') !== 0 && pageRaw.indexOf('<script src="graph-data.js"></script>') !== -1) {
+  // escape '<' so a note can never close the script tag early
+  var safePayload = payload.replace(/</g, '\\u003c');
+  var baked = pageRaw.replace('<script src="graph-data.js"></script>',
+    '<script>window.GRAPH = ' + safePayload + ';</script>');
+  if (baked !== pageRaw) {
+    sh("cat > " + q(LIVE) + " <<'GEOF'\n" + baked + "\nGEOF");
+    liveMade = sh('test -s ' + q(LIVE) + ' && echo yes || echo no').trim() === 'yes';
+  }
+}
+
 // --- a Desktop icon that opens the interface with one double-click --------
 
+var target = liveMade ? LIVE : (OUT + '/galaxy.html');
 var webloc = HOME + '/Desktop/Jarvis Galaxy.webloc';
-if (sh('test -f ' + q(webloc) + ' && echo yes || echo no').trim() !== 'yes') {
-  sh('mkdir -p ' + q(HOME + '/Desktop'));
-  var plist = '<?xml version="1.0" encoding="UTF-8"?>\n'
-    + '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
-    + '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
-    + '<plist version="1.0"><dict><key>URL</key><string>file://'
-    + OUT + '/galaxy.html</string></dict></plist>\n';
-  sh("cat > " + q(webloc) + " <<'JEOF'\n" + plist + "JEOF");
-}
+sh('mkdir -p ' + q(HOME + '/Desktop'));
+var plist = '<?xml version="1.0" encoding="UTF-8"?>\n'
+  + '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+  + '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+  + '<plist version="1.0"><dict><key>URL</key><string>file://'
+  + target + '</string></dict></plist>\n';
+sh("cat > " + q(webloc) + " <<'JEOF'\n" + plist + "JEOF");
 
 // --- embeddings, so note search works on meaning and not just words --------
 
@@ -249,7 +267,7 @@ var summary = Object.keys(groups).map(function (g) { return groups[g] + ' ' + g;
 
 // no top-level return: osascript evaluates this as a program, where a bare
 // return is a syntax error. Node hides that, which is how it slipped through.
-var report = nodes.length + ' notes, ' + links.length + ' links'
+var report = (liveMade ? 'built galaxy-live.html | ' : '') + nodes.length + ' notes, ' + links.length + ' links'
   + (summary ? ' (' + summary + ')' : '')
   + (embNote ? ' | ' + embNote : '');
 try { console.log(report); } catch (e) { /* stdout is not always there */ }
